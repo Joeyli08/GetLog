@@ -121,6 +121,26 @@ pub struct PortSettings {
     pub flow_control: FlowControl,
     /// 单次 read 超时（毫秒），同时决定读线程的响应灵敏度
     pub timeout_ms: u64,
+    /// 串口意外断开（读取异常 / 设备拔出）后自动重连
+    #[serde(default = "default_auto_reconnect")]
+    pub auto_reconnect: bool,
+}
+
+fn default_auto_reconnect() -> bool {
+    true
+}
+
+impl PortSettings {
+    /// 串口打开参数是否相同（忽略界面开关类字段，如自动重连）
+    pub fn same_serial(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.baud_rate == other.baud_rate
+            && self.data_bits == other.data_bits
+            && self.stop_bits == other.stop_bits
+            && self.parity == other.parity
+            && self.flow_control == other.flow_control
+            && self.timeout_ms == other.timeout_ms
+    }
 }
 
 impl Default for PortSettings {
@@ -133,6 +153,7 @@ impl Default for PortSettings {
             parity: Parity::None,
             flow_control: FlowControl::None,
             timeout_ms: 20,
+            auto_reconnect: true,
         }
     }
 }
@@ -373,6 +394,12 @@ pub struct ConnectionStatus {
     pub connected_at: Option<DateTime<Local>>,
     pub dtr: bool,
     pub rts: bool,
+    /// 断线后是否正在自动重连
+    #[serde(default)]
+    pub reconnecting: bool,
+    /// 自动重连已尝试次数
+    #[serde(default)]
+    pub reconnect_attempt: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -463,6 +490,16 @@ mod tests {
         assert_eq!(value["raw"], serde_json::json!([171, 1]));
         // 序列化只做延迟补齐，不修改内存中的帧，避免后续重复判断失效
         assert!(frame.hex.is_empty());
+    }
+
+    #[test]
+    fn same_serial_ignores_auto_reconnect_toggle() {
+        let a = PortSettings::default();
+        let mut b = a.clone();
+        b.auto_reconnect = !a.auto_reconnect;
+        assert!(a.same_serial(&b));
+        b.baud_rate = 9600;
+        assert!(!a.same_serial(&b));
     }
 
     #[test]

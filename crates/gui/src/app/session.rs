@@ -5,7 +5,9 @@ use egui::{Align, Color32, CursorIcon, FontId, Layout, Margin, RichText, Sense, 
 use getlog_core::config::ConfigPatch;
 use getlog_core::models::{Direction, DisplayMode, LogFrame, TimestampFormat};
 
-use super::{format_bytes, stat_card, AnaDock, CachedStatCard, GetLogApp, HEADER_ROW_H, WINDOW_PAD};
+use super::{
+    format_bytes, stat_card, AnaDock, CachedStatCard, GetLogApp, HEADER_ROW_H, WINDOW_PAD,
+};
 use crate::theme;
 
 /// 标题栏圆角框内边距与下方间距：内容行 28 + 上下各 2 + 间距 4 = 36
@@ -23,8 +25,16 @@ fn session_header_frame() -> egui::Frame {
 impl GetLogApp {
     pub fn ui_session(&mut self, ctx: &egui::Context) {
         let pad = WINDOW_PAD as i8;
-        let left_margin = if self.left_collapsed || !self.show_left_panel { pad } else { 0 };
-        let right_margin = if self.right_collapsed || !self.show_right_panel { pad } else { 0 };
+        let left_margin = if self.left_collapsed || !self.show_left_panel {
+            pad
+        } else {
+            0
+        };
+        let right_margin = if self.right_collapsed || !self.show_right_panel {
+            pad
+        } else {
+            0
+        };
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(Margin {
                 left: left_margin,
@@ -96,19 +106,41 @@ impl GetLogApp {
                 draw_ana(self, ui);
             });
             ui.add_space(2.0);
-            self.v_splitter(ui, content_total, print_content, min_ratio, max_ratio, v_sign);
+            self.v_splitter(
+                ui,
+                content_total,
+                print_content,
+                min_ratio,
+                max_ratio,
+                v_sign,
+            );
             ui.add_space(2.0);
-            ui.allocate_ui_with_layout(egui::vec2(w, print_h), Layout::top_down(Align::Min), |ui| {
-                ui.set_min_size(egui::vec2(w, print_h));
-                draw_print(self, ui);
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(w, print_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_size(egui::vec2(w, print_h));
+                    draw_print(self, ui);
+                },
+            );
         } else {
-            ui.allocate_ui_with_layout(egui::vec2(w, print_h), Layout::top_down(Align::Min), |ui| {
-                ui.set_min_size(egui::vec2(w, print_h));
-                draw_print(self, ui);
-            });
+            ui.allocate_ui_with_layout(
+                egui::vec2(w, print_h),
+                Layout::top_down(Align::Min),
+                |ui| {
+                    ui.set_min_size(egui::vec2(w, print_h));
+                    draw_print(self, ui);
+                },
+            );
             ui.add_space(2.0);
-            self.v_splitter(ui, content_total, print_content, min_ratio, max_ratio, v_sign);
+            self.v_splitter(
+                ui,
+                content_total,
+                print_content,
+                min_ratio,
+                max_ratio,
+                v_sign,
+            );
             ui.add_space(2.0);
             ui.allocate_ui_with_layout(egui::vec2(w, ana_h), Layout::top_down(Align::Min), |ui| {
                 ui.set_min_size(egui::vec2(w, ana_h));
@@ -155,25 +187,57 @@ impl GetLogApp {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal(|ui| {
             if ana_on_left {
-                ui.allocate_ui_with_layout(egui::vec2(ana_w, total_h), Layout::top_down(Align::Min), |ui| {
-                    draw_ana(self, ui, ana_w);
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ana_w, total_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        draw_ana(self, ui, ana_w);
+                    },
+                );
                 ui.add_space(2.0);
-                self.h_splitter(ui, total_h, content_total, print_content, min_ratio, max_ratio, delta_sign);
+                self.h_splitter(
+                    ui,
+                    total_h,
+                    content_total,
+                    print_content,
+                    min_ratio,
+                    max_ratio,
+                    delta_sign,
+                );
                 ui.add_space(2.0);
-                ui.allocate_ui_with_layout(egui::vec2(print_w, total_h), Layout::top_down(Align::Min), |ui| {
-                    draw_print(self, ui, print_w);
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(print_w, total_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        draw_print(self, ui, print_w);
+                    },
+                );
             } else {
-                ui.allocate_ui_with_layout(egui::vec2(print_w, total_h), Layout::top_down(Align::Min), |ui| {
-                    draw_print(self, ui, print_w);
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(print_w, total_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        draw_print(self, ui, print_w);
+                    },
+                );
                 ui.add_space(2.0);
-                self.h_splitter(ui, total_h, content_total, print_content, min_ratio, max_ratio, delta_sign);
+                self.h_splitter(
+                    ui,
+                    total_h,
+                    content_total,
+                    print_content,
+                    min_ratio,
+                    max_ratio,
+                    delta_sign,
+                );
                 ui.add_space(2.0);
-                ui.allocate_ui_with_layout(egui::vec2(ana_w, total_h), Layout::top_down(Align::Min), |ui| {
-                    draw_ana(self, ui, ana_w);
-                });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ana_w, total_h),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        draw_ana(self, ui, ana_w);
+                    },
+                );
             }
         });
     }
@@ -189,10 +253,12 @@ impl GetLogApp {
         delta_sign: f32,
     ) {
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, SPLITTER_H), Sense::click_and_drag());
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(w, SPLITTER_H), Sense::click_and_drag());
         let resp = resp.on_hover_cursor(CursorIcon::ResizeVertical);
         if resp.dragged() {
-            self.session_split = ((print_content + delta_sign * resp.drag_delta().y) / content_total)
+            self.session_split = ((print_content + delta_sign * resp.drag_delta().y)
+                / content_total)
                 .clamp(min_ratio, max_ratio);
         }
         if resp.double_clicked() {
@@ -203,7 +269,10 @@ impl GetLogApp {
         let p = ui.painter();
         // 细分隔线始终保留，作为鼠标悬停 / 拖动的目标
         p.line_segment(
-            [egui::pos2(rect.left() + 8.0, y), egui::pos2(rect.right() - 8.0, y)],
+            [
+                egui::pos2(rect.left() + 8.0, y),
+                egui::pos2(rect.right() - 8.0, y),
+            ],
             Stroke::new(1.0_f32, if active { theme::PRIMARY } else { theme::LINE }),
         );
         resp.on_hover_text("拖动调整「当前会话」与「日志分析」高度，双击恢复默认")
@@ -221,10 +290,12 @@ impl GetLogApp {
         max_ratio: f32,
         delta_sign: f32,
     ) {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(SPLITTER_W, total_h), Sense::click_and_drag());
+        let (rect, resp) =
+            ui.allocate_exact_size(egui::vec2(SPLITTER_W, total_h), Sense::click_and_drag());
         let resp = resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
         if resp.dragged() {
-            self.session_split_x = ((print_content + delta_sign * resp.drag_delta().x) / content_total)
+            self.session_split_x = ((print_content + delta_sign * resp.drag_delta().x)
+                / content_total)
                 .clamp(min_ratio, max_ratio);
         }
         if resp.double_clicked() {
@@ -234,7 +305,10 @@ impl GetLogApp {
         let x = rect.center().x;
         let p = ui.painter();
         p.line_segment(
-            [egui::pos2(x, rect.top() + 8.0), egui::pos2(x, rect.bottom() - 8.0)],
+            [
+                egui::pos2(x, rect.top() + 8.0),
+                egui::pos2(x, rect.bottom() - 8.0),
+            ],
             Stroke::new(1.0_f32, if active { theme::PRIMARY } else { theme::LINE }),
         );
         resp.on_hover_text("拖动调整「当前会话」与「日志分析」宽度，双击恢复默认")
@@ -251,7 +325,11 @@ impl GetLogApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("当前会话").size(13.5).strong());
                     if self.reloading {
-                        ui.label(RichText::new("重新渲染中…").size(10.5).color(theme::OUTLINE));
+                        ui.label(
+                            RichText::new("重新渲染中…")
+                                .size(10.5)
+                                .color(theme::OUTLINE),
+                        );
                     }
                 });
                 return;
@@ -281,13 +359,17 @@ impl GetLogApp {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if show_extras {
-                        self.header_toggles(ui);
+                        self.header_toggles(ui, w >= 780.0);
                         self.header_mode_seg(ui);
                         ui.add_space(4.0);
                     }
                     self.header_stats(ui);
                     if self.reloading {
-                        ui.label(RichText::new("重新渲染中…").size(10.5).color(theme::OUTLINE));
+                        ui.label(
+                            RichText::new("重新渲染中…")
+                                .size(10.5)
+                                .color(theme::OUTLINE),
+                        );
                     }
                 });
             });
@@ -303,7 +385,11 @@ impl GetLogApp {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("当前会话").size(13.0).strong());
                 if self.reloading {
-                    ui.label(RichText::new("重新渲染中…").size(10.0).color(theme::OUTLINE));
+                    ui.label(
+                        RichText::new("重新渲染中…")
+                            .size(10.0)
+                            .color(theme::OUTLINE),
+                    );
                 }
                 if w >= 330.0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -318,7 +404,7 @@ impl GetLogApp {
                     self.header_mode_seg(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
-                        self.header_toggles(ui);
+                        self.header_toggles(ui, false);
                     });
                 });
             }
@@ -357,7 +443,11 @@ impl GetLogApp {
             let painter = ui.painter();
             CachedStatCard {
                 label: label.map(|l| {
-                    painter.layout_no_wrap(l.to_owned(), egui::FontId::proportional(10.5), theme::MUTED)
+                    painter.layout_no_wrap(
+                        l.to_owned(),
+                        egui::FontId::proportional(10.5),
+                        theme::MUTED,
+                    )
                 }),
                 value: painter.layout_no_wrap(value.to_owned(), theme::font_mono(11.5), color),
                 unit: unit.map(|u| {
@@ -389,22 +479,61 @@ impl GetLogApp {
     }
 
     /// 时间戳与自动滚动开关（开关与文字都使用统一行高，保证与左侧统计卡片中心线对齐）
-    fn header_toggles(&mut self, ui: &mut egui::Ui) {
+    fn header_toggles(&mut self, ui: &mut egui::Ui, show_zoom: bool) {
         let mut auto_scroll = self.config.display.auto_scroll;
         if header_toggle(ui, &mut auto_scroll) {
             let mut d = self.config.display.clone();
             d.auto_scroll = auto_scroll;
-            self.apply_patch(ConfigPatch { display: Some(d), ..Default::default() });
+            self.apply_patch(ConfigPatch {
+                display: Some(d),
+                ..Default::default()
+            });
         }
         header_label(ui, "自动滚动");
 
         let mut show_ts = self.config.display.timestamp_format != TimestampFormat::None;
         if header_toggle(ui, &mut show_ts) {
             let mut d = self.config.display.clone();
-            d.timestamp_format = if show_ts { TimestampFormat::DateTimeMs } else { TimestampFormat::None };
-            self.apply_patch(ConfigPatch { display: Some(d), ..Default::default() });
+            d.timestamp_format = if show_ts {
+                TimestampFormat::DateTimeMs
+            } else {
+                TimestampFormat::None
+            };
+            self.apply_patch(ConfigPatch {
+                display: Some(d),
+                ..Default::default()
+            });
         }
         header_label(ui, "时间戳");
+
+        if show_zoom {
+            ui.add_space(4.0);
+            let size = self.config.display.log_font_size;
+            // 当前布局为从右往左添加，按反序调用使视觉顺序为：A−  A+  100%
+            header_label(ui, &format!("{:.0}%", size / 12.5 * 100.0));
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("A+").size(11.5).color(theme::MUTED))
+                        .frame(false)
+                        .min_size(egui::vec2(20.0, 22.0)),
+                )
+                .on_hover_text("放大打印内容字号（也可 Ctrl+滚轮缩放）")
+                .clicked()
+            {
+                self.set_log_font_size(size + 0.5);
+            }
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("A−").size(11.5).color(theme::MUTED))
+                        .frame(false)
+                        .min_size(egui::vec2(20.0, 22.0)),
+                )
+                .on_hover_text("缩小打印内容字号")
+                .clicked()
+            {
+                self.set_log_font_size(size - 0.5);
+            }
+        }
     }
 
     /// 文本 / HEX 显示模式分段按钮（自绘，文字与左侧统计卡片使用同一行高与中心线）
@@ -415,14 +544,10 @@ impl GetLogApp {
             ("HEX", is_hex, DisplayMode::Hex),
             ("文本", !is_hex, DisplayMode::Text),
         ] {
-            let (cell, resp) = ui.allocate_exact_size(
-                egui::vec2(38.0, HEADER_ROW_H),
-                Sense::click(),
-            );
-            let btn = egui::Rect::from_center_size(
-                cell.center(),
-                egui::vec2(38.0, super::HEADER_BOX_H),
-            );
+            let (cell, resp) =
+                ui.allocate_exact_size(egui::vec2(38.0, HEADER_ROW_H), Sense::click());
+            let btn =
+                egui::Rect::from_center_size(cell.center(), egui::vec2(38.0, super::HEADER_BOX_H));
             let hovered = resp.hovered();
             let painter = ui.painter();
             if active {
@@ -443,8 +568,7 @@ impl GetLogApp {
             } else {
                 theme::MUTED
             };
-            let galley =
-                painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.5), color);
+            let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.5), color);
             painter.galley(
                 egui::pos2(
                     btn.center().x - galley.size().x / 2.0,
@@ -461,13 +585,19 @@ impl GetLogApp {
         if let Some(mode) = apply {
             let mut d = self.config.display.clone();
             d.mode = mode;
-            self.apply_patch(ConfigPatch { display: Some(d), ..Default::default() });
+            self.apply_patch(ConfigPatch {
+                display: Some(d),
+                ..Default::default()
+            });
         }
     }
 
     fn print_body(&mut self, ui: &mut egui::Ui) {
         let auto_scroll = self.config.display.auto_scroll;
         if self.frames.is_empty() {
+            if !self.deferred_frames.is_empty() && !self.log_paused {
+                self.merge_deferred();
+            }
             ui.vertical_centered(|ui| {
                 ui.add_space(26.0);
                 ui.label(
@@ -478,20 +608,98 @@ impl GetLogApp {
             });
             return;
         }
-        let frames = &self.frames;
+        let area_rect = ui.available_rect_before_wrap();
+        self.zoom_log_if_needed(ui, area_rect);
+        let font_size = self.config.display.log_font_size;
+        ui.spacing_mut().item_spacing.y = 2.0;
         // 虚拟滚动必须使用与真实行完全一致的行高（字体行高 + 行间距），
         // 否则拖动分割线改变视口高度时会累积偏移，出现内容跳动、底部留白。
-        ui.spacing_mut().item_spacing.y = 2.0;
-        let row_h = ui.fonts(|f| f.row_height(&theme::font_mono(12.5)));
-        egui::ScrollArea::both()
-            .id_salt("log_scroll")
-            .auto_shrink([false, false])
-            .stick_to_bottom(auto_scroll)
-            .show_rows(ui, row_h, frames.len(), |ui, range| {
-                for i in range {
-                    print_row(ui, frames[i].as_ref());
+        let row_h = ui.fonts(|f| f.row_height(&theme::font_mono(font_size)));
+        let paused = self.log_paused;
+        let out = {
+            let frames = &self.frames;
+            egui::ScrollArea::both()
+                .id_salt("log_scroll")
+                .auto_shrink([false, false])
+                .stick_to_bottom(auto_scroll && !paused)
+                .show_rows(ui, row_h, frames.len(), |ui, range| {
+                    for i in range {
+                        print_row(ui, frames[i].as_ref(), font_size);
+                    }
+                })
+        };
+        if auto_scroll {
+            let at_bottom =
+                out.state.offset.y + out.inner_rect.height() >= out.content_size.y - 2.0;
+            if at_bottom {
+                if self.log_paused {
+                    self.log_paused = false;
+                    self.merge_deferred();
                 }
-            });
+            } else {
+                self.log_paused = true;
+            }
+        } else if self.log_paused {
+            self.log_paused = false;
+            self.merge_deferred();
+        }
+        if self.log_paused {
+            // 在日志区右上角浮出提示，不占用标题栏宽度
+            let text = "已暂停刷新 · 滚到底部继续";
+            let galley = ui.painter().layout_no_wrap(
+                text.to_owned(),
+                FontId::proportional(10.5),
+                theme::WARN_FG,
+            );
+            let padding = egui::vec2(9.0, 4.0);
+            let size = galley.size() + padding * 2.0;
+            let pos = egui::pos2(
+                (out.inner_rect.right() - size.x - 8.0).max(out.inner_rect.left() + 4.0),
+                out.inner_rect.top() + 4.0,
+            );
+            let rect = egui::Rect::from_min_size(pos, size);
+            let painter = ui.painter();
+            painter.rect_filled(rect, 8.0, theme::WARN_BG);
+            painter.rect_stroke(
+                rect,
+                8.0,
+                Stroke::new(1.0_f32, theme::WARN_FG.gamma_multiply(0.4)),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(pos + padding, galley, theme::WARN_FG);
+        }
+    }
+
+    /// Ctrl + 滚轮缩放打印区字号（8 ~ 28，步进 0.5）
+    fn zoom_log_if_needed(&mut self, ui: &egui::Ui, rect: egui::Rect) {
+        if !ui.rect_contains_pointer(rect) {
+            return;
+        }
+        let delta = ui.input(|i| {
+            if i.modifiers.ctrl || i.modifiers.command {
+                i.raw_scroll_delta.y
+            } else {
+                0.0
+            }
+        });
+        if delta != 0.0 {
+            let cur = self.config.display.log_font_size;
+            let step = if delta > 0.0 { 0.5 } else { -0.5 };
+            self.set_log_font_size(cur + step);
+        }
+    }
+
+    pub(crate) fn set_log_font_size(&mut self, size: f32) {
+        let size = ((size.clamp(8.0, 28.0)) * 2.0).round() / 2.0;
+        if (size - self.config.display.log_font_size).abs() < 0.01 {
+            return;
+        }
+        let mut d = self.config.display.clone();
+        d.log_font_size = size;
+        self.apply_patch(ConfigPatch {
+            display: Some(d),
+            ..Default::default()
+        });
     }
 
     fn ana_header(&mut self, ui: &mut egui::Ui, compact: bool) {
@@ -504,7 +712,11 @@ impl GetLogApp {
             if w < 220.0 {
                 // 窄宽度只保留「日志分析」标题，避免计数与方向按钮互相重叠
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("日志分析").size(if compact { 12.5 } else { 13.5 }).strong());
+                    ui.label(
+                        RichText::new("日志分析")
+                            .size(if compact { 12.5 } else { 13.5 })
+                            .strong(),
+                    );
                 });
                 return;
             }
@@ -513,15 +725,29 @@ impl GetLogApp {
             let btn_h = if compact { 18.0 } else { 20.0 };
             let font = if compact { 10.0 } else { 10.5 };
             ui.horizontal(|ui| {
-                ui.label(RichText::new("日志分析").size(if compact { 12.5 } else { 13.5 }).strong());
+                ui.label(
+                    RichText::new("日志分析")
+                        .size(if compact { 12.5 } else { 13.5 })
+                        .strong(),
+                );
                 let n = self.ana_frames.len();
-                let (bg, fg) = if n > 0 { (theme::PRIMARY_SOFT, theme::PRIMARY_DARK) } else { (theme::SURFACE_HIGH, theme::MUTED) };
+                let (bg, fg) = if n > 0 {
+                    (theme::PRIMARY_SOFT, theme::PRIMARY_DARK)
+                } else {
+                    (theme::SURFACE_HIGH, theme::MUTED)
+                };
                 egui::Frame::new()
                     .fill(bg)
                     .corner_radius(6)
                     .inner_margin(Margin::symmetric(6, 1))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(n.to_string()).size(11.0).strong().color(fg).monospace());
+                        ui.label(
+                            RichText::new(n.to_string())
+                                .size(11.0)
+                                .strong()
+                                .color(fg)
+                                .monospace(),
+                        );
                     });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = if compact { 2.0 } else { 3.0 };
@@ -534,13 +760,22 @@ impl GetLogApp {
                     ] {
                         let active = self.ana_dock == dock;
                         let btn = egui::Button::new(
-                            RichText::new(label)
-                                .size(font)
-                                .strong()
-                                .color(if active { theme::PRIMARY_DARK } else { theme::MUTED }),
+                            RichText::new(label).size(font).strong().color(if active {
+                                theme::PRIMARY_DARK
+                            } else {
+                                theme::MUTED
+                            }),
                         )
-                        .fill(if active { theme::PRIMARY_SOFT } else { Color32::TRANSPARENT })
-                        .stroke(if active { Stroke::new(1.0_f32, theme::LINE) } else { Stroke::NONE })
+                        .fill(if active {
+                            theme::PRIMARY_SOFT
+                        } else {
+                            Color32::TRANSPARENT
+                        })
+                        .stroke(if active {
+                            Stroke::new(1.0_f32, theme::LINE)
+                        } else {
+                            Stroke::NONE
+                        })
                         .corner_radius(6)
                         .min_size(egui::vec2(btn_w, btn_h));
                         if ui.add(btn).on_hover_text(tip).clicked() {
@@ -548,7 +783,11 @@ impl GetLogApp {
                         }
                     }
                     if wide {
-                        ui.label(RichText::new("按过滤器高亮汇总").size(10.5).color(theme::OUTLINE));
+                        ui.label(
+                            RichText::new("按过滤器高亮汇总")
+                                .size(10.5)
+                                .color(theme::OUTLINE),
+                        );
                     }
                 });
             });
@@ -569,16 +808,19 @@ impl GetLogApp {
             });
             return;
         }
-        let frames = &self.ana_frames;
+        let area_rect = ui.available_rect_before_wrap();
+        self.zoom_log_if_needed(ui, area_rect);
+        let font_size = self.config.display.log_font_size;
         ui.spacing_mut().item_spacing.y = 2.0;
-        let row_h = ui.fonts(|f| f.row_height(&theme::font_mono(12.5)));
+        let row_h = ui.fonts(|f| f.row_height(&theme::font_mono(font_size)));
+        let frames = &self.ana_frames;
         egui::ScrollArea::both()
             .id_salt("ana_scroll")
             .auto_shrink([false, false])
             .stick_to_bottom(auto_scroll)
             .show_rows(ui, row_h, frames.len(), |ui, range| {
                 for i in range {
-                    ana_row(ui, frames[i].as_ref());
+                    ana_row(ui, frames[i].as_ref(), font_size);
                 }
             });
     }
@@ -616,74 +858,124 @@ fn push_highlighted(job: &mut LayoutJob, text: &str, frame: &LogFrame, base: Tex
     }
 }
 
-fn base_fmt(color: Color32) -> TextFormat {
+fn base_fmt(color: Color32, font_size: f32) -> TextFormat {
     TextFormat {
-        font_id: theme::font_mono(12.5),
+        font_id: theme::font_mono(font_size),
         color,
         ..Default::default()
     }
 }
 
 /// 当前会话与日志分析共用的行布局构建：时间戳 + 高亮正文由各自追加
-fn base_row_job(f: &LogFrame, timestamp_color: Color32) -> LayoutJob {
+fn base_row_job(f: &LogFrame, timestamp_color: Color32, font_size: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
     if !f.timestamp_text.is_empty() {
         let ts_fmt = TextFormat {
-            font_id: theme::font_mono(11.0),
+            font_id: theme::font_mono((font_size * 0.88).max(8.0)),
             color: timestamp_color,
             ..Default::default()
         };
         job.append(&f.timestamp_text, 0.0, ts_fmt);
-        job.append("  ", 0.0, base_fmt(theme::TEXT));
+        job.append("  ", 0.0, base_fmt(theme::TEXT, font_size));
     }
     job
 }
 
-fn print_row(ui: &mut egui::Ui, f: &LogFrame) {
-    let mut job = base_row_job(f, theme::OUTLINE);
+/// 右键菜单：复制整行 / 仅复制正文；拖选文本后 Ctrl+C 复制选中内容
+fn attach_copy_menu(resp: egui::Response, f: &LogFrame) {
+    let full = row_plain_text(f);
+    let body = f.text.clone();
+    resp.context_menu(|ui| {
+        ui.set_min_width(168.0);
+        if ui.button("复制整行").clicked() {
+            ui.ctx().copy_text(full.clone());
+            ui.close_menu();
+        }
+        if ui.button("仅复制正文").clicked() {
+            ui.ctx().copy_text(body.clone());
+            ui.close_menu();
+        }
+        ui.separator();
+        ui.label(
+            RichText::new("拖选文本后按 Ctrl+C 可复制选中部分")
+                .size(10.5)
+                .color(theme::MUTED),
+        );
+    });
+}
+
+fn row_plain_text(f: &LogFrame) -> String {
+    let mut out = String::new();
+    if !f.timestamp_text.is_empty() {
+        out.push_str(&f.timestamp_text);
+        out.push_str("  ");
+    }
+    match f.direction {
+        Direction::Rx => out.push_str(" RX "),
+        Direction::Tx => out.push_str(" TX "),
+        Direction::System => out.push_str(" SYS "),
+    }
+    out.push(' ');
+    out.push_str(&f.text);
+    out
+}
+
+fn print_row(ui: &mut egui::Ui, f: &LogFrame, font_size: f32) {
+    let mut job = base_row_job(f, theme::OUTLINE, font_size);
+    let badge_font = FontId::proportional((font_size * 0.8).max(8.0));
     match f.direction {
         Direction::Rx => {
             let fmt = TextFormat {
-                font_id: FontId::proportional(10.0),
+                font_id: badge_font,
                 color: Color32::from_rgb(0x0B, 0x5C, 0xB0),
                 background: theme::PRIMARY_SOFT,
                 ..Default::default()
             };
             job.append(" RX ", 0.0, fmt);
-            job.append(" ", 0.0, base_fmt(theme::TEXT));
-            push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEXT));
+            job.append(" ", 0.0, base_fmt(theme::TEXT, font_size));
+            push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEXT, font_size));
         }
         Direction::Tx => {
             let fmt = TextFormat {
-                font_id: FontId::proportional(10.0),
+                font_id: badge_font,
                 color: Color32::from_rgb(0x08, 0x7C, 0x78),
                 background: theme::TEAL_SOFT,
                 ..Default::default()
             };
             job.append(" TX ", 0.0, fmt);
-            job.append(" ", 0.0, base_fmt(theme::TEXT));
-            push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEAL_TEXT));
+            job.append(" ", 0.0, base_fmt(theme::TEXT, font_size));
+            push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEAL_TEXT, font_size));
         }
         Direction::System => {
             let fmt = TextFormat {
-                font_id: FontId::proportional(10.0),
+                font_id: badge_font,
                 color: theme::MUTED,
                 background: theme::SURFACE_HIGH,
                 ..Default::default()
             };
             job.append(" SYS ", 0.0, fmt);
-            job.append(" ", 0.0, base_fmt(theme::MUTED));
-            job.append(&f.text, 0.0, base_fmt(theme::MUTED));
+            job.append(" ", 0.0, base_fmt(theme::MUTED, font_size));
+            job.append(&f.text, 0.0, base_fmt(theme::MUTED, font_size));
         }
     }
-    ui.add(egui::Label::new(job).selectable(true));
+    let resp = ui.add(
+        egui::Label::new(job)
+            .selectable(true)
+            .sense(Sense::click_and_drag()),
+    );
+    attach_copy_menu(resp, f);
 }
 
-fn ana_row(ui: &mut egui::Ui, f: &LogFrame) {
-    let mut job = base_row_job(f, Color32::from_rgb(0xC2, 0x41, 0x0C));
-    push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEXT));
-    ui.add(egui::Label::new(job).selectable(true));
+fn ana_row(ui: &mut egui::Ui, f: &LogFrame, font_size: f32) {
+    let mut job = base_row_job(f, Color32::from_rgb(0xC2, 0x41, 0x0C), font_size);
+    push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEXT, font_size));
+    let resp = ui.add(
+        egui::Label::new(job)
+            .selectable(true)
+            .sense(Sense::click_and_drag()),
+    );
+    attach_copy_menu(resp, f);
 }
 
 /// 标题栏小标签：满行高单元格内垂直居中
@@ -691,10 +983,8 @@ fn header_label(ui: &mut egui::Ui, text: &str) {
     let g = ui
         .painter()
         .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), theme::MUTED);
-    let (cell, _) = ui.allocate_exact_size(
-        egui::vec2(g.size().x + 1.0, HEADER_ROW_H),
-        Sense::hover(),
-    );
+    let (cell, _) =
+        ui.allocate_exact_size(egui::vec2(g.size().x + 1.0, HEADER_ROW_H), Sense::hover());
     ui.painter().galley(
         egui::pos2(cell.left(), cell.center().y - g.size().y / 2.0),
         g,
@@ -710,10 +1000,18 @@ fn header_toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
     }
     let track = egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 18.0));
     let painter = ui.painter();
-    let bg = if *on { theme::PRIMARY } else { Color32::from_rgb(0xC7, 0xD7, 0xE8) };
+    let bg = if *on {
+        theme::PRIMARY
+    } else {
+        Color32::from_rgb(0xC7, 0xD7, 0xE8)
+    };
     painter.rect_filled(track, 9.0, bg);
     let r = 7.0;
-    let cx = if *on { track.right() - r - 2.0 } else { track.left() + r + 2.0 };
+    let cx = if *on {
+        track.right() - r - 2.0
+    } else {
+        track.left() + r + 2.0
+    };
     painter.circle_filled(egui::pos2(cx, track.center().y), r, Color32::WHITE);
     response.clicked()
 }

@@ -44,7 +44,10 @@ impl HighlightMatcher {
     pub fn new(rules: &[HighlightRule]) -> Self {
         let mut compiled = Vec::new();
         let mut needs_lower = false;
-        for rule in rules.iter().filter(|r| r.enabled && !r.keyword.trim().is_empty()) {
+        for rule in rules
+            .iter()
+            .filter(|r| r.enabled && !r.keyword.trim().is_empty())
+        {
             let (literal, regex) = if rule.regex {
                 let pattern = if rule.case_sensitive {
                     rule.keyword.clone()
@@ -216,11 +219,7 @@ fn push_candidate<'a>(
         Some(map) => map_lower_range(map, s, e, text.len()),
         None => (s, e),
     };
-    if bs >= be
-        || be > text.len()
-        || !text.is_char_boundary(bs)
-        || !text.is_char_boundary(be)
-    {
+    if bs >= be || be > text.len() || !text.is_char_boundary(bs) || !text.is_char_boundary(be) {
         return;
     }
     if byte_spans.iter().any(|&(a, b, _)| !(be <= a || bs >= b)) {

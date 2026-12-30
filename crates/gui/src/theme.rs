@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle};
+use egui::{
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Stroke, TextStyle,
+};
 
 pub const BG: Color32 = Color32::from_rgb(0xF1, 0xF7, 0xFD);
 pub const CARD: Color32 = Color32::from_rgb(0xF6, 0xF9, 0xFE);
@@ -68,7 +70,10 @@ fn load_cjk_font() -> Option<(Vec<u8>, u32)> {
             ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 0),
             ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
             ("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", 0),
-            ("/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf", 0),
+            (
+                "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+                0,
+            ),
         ]
     };
     for (path, index) in candidates {
@@ -160,7 +165,10 @@ pub fn install_style(ctx: &egui::Context) {
 pub fn item_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(Color32::from_rgba_premultiplied(0xFF, 0xFF, 0xFF, 0xC8))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xB7, 0xCC, 0xE4, 0xE0)))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_premultiplied(0xB7, 0xCC, 0xE4, 0xE0),
+        ))
         .corner_radius(CornerRadius::same(9))
         .inner_margin(Margin::symmetric(6, 4))
 }
@@ -186,7 +194,10 @@ pub fn panel_frame() -> egui::Frame {
 pub fn section_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(Color32::from_rgba_premultiplied(0xFF, 0xFF, 0xFF, 0xB8))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xB7, 0xCC, 0xE4, 0xE6)))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_premultiplied(0xB7, 0xCC, 0xE4, 0xE6),
+        ))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(9, 8))
 }

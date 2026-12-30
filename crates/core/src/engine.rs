@@ -54,6 +54,12 @@ struct ScannerHandle {
     thread: JoinHandle<()>,
 }
 
+/// 断线自动重连线程句柄
+struct ReconnectHandle {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
 struct RenderCache {
     display: DisplayConfig,
     filter: FilterMatcher,
@@ -114,6 +120,7 @@ struct EngineInner {
     timer: Mutex<Option<TimerHandle>>,
     auto_send: Mutex<Option<AutoSendHandle>>,
     scanner: Mutex<Option<ScannerHandle>>,
+    reconnect: Mutex<Option<ReconnectHandle>>,
     /// 发送历史防抖落盘：脏标记 + 条件变量唤醒后台保存线程
     save_dirty: Arc<(Mutex<bool>, Condvar)>,
     saver_stop: Arc<AtomicBool>,
@@ -186,6 +193,7 @@ impl SerialEngine {
             timer: Mutex::new(None),
             auto_send: Mutex::new(None),
             scanner: Mutex::new(None),
+            reconnect: Mutex::new(None),
             save_dirty: Arc::new((Mutex::new(false), Condvar::new())),
             saver_stop: Arc::new(AtomicBool::new(false)),
             saver: Mutex::new(None),
@@ -444,7 +452,12 @@ impl SerialEngine {
         let result = cfg.presets.clone();
         self.inner.save_config_locked(&cfg)?;
         drop(cfg);
-        emit(&self.inner, EngineEvent::PresetsChanged { presets: result.clone() });
+        emit(
+            &self.inner,
+            EngineEvent::PresetsChanged {
+                presets: result.clone(),
+            },
+        );
         Ok(result)
     }
 
@@ -472,17 +485,39 @@ impl SerialEngine {
             .iter_mut()
             .find(|p| p.id == id)
             .ok_or_else(|| CoreError::PresetNotFound(id.into()))?;
-        if let Some(v) = patch.title { item.title = v; }
-        if let Some(v) = patch.description { item.description = v; }
-        if let Some(v) = patch.delay_ms { item.delay_ms = v; }
-        if let Some(v) = patch.content { item.content = v; }
-        if let Some(v) = patch.format { item.format = v; }
-        if let Some(v) = patch.line_ending { item.line_ending = v; }
-        if let Some(v) = patch.pinned { item.pinned = v; }
-        if let Some(v) = patch.group { item.group = v; }
-        if let Some(v) = patch.enabled { item.enabled = v; }
-        if let Some(v) = patch.shortcut { item.shortcut = v; }
-        if let Some(v) = patch.order { item.order = v; }
+        if let Some(v) = patch.title {
+            item.title = v;
+        }
+        if let Some(v) = patch.description {
+            item.description = v;
+        }
+        if let Some(v) = patch.delay_ms {
+            item.delay_ms = v;
+        }
+        if let Some(v) = patch.content {
+            item.content = v;
+        }
+        if let Some(v) = patch.format {
+            item.format = v;
+        }
+        if let Some(v) = patch.line_ending {
+            item.line_ending = v;
+        }
+        if let Some(v) = patch.pinned {
+            item.pinned = v;
+        }
+        if let Some(v) = patch.group {
+            item.group = v;
+        }
+        if let Some(v) = patch.enabled {
+            item.enabled = v;
+        }
+        if let Some(v) = patch.shortcut {
+            item.shortcut = v;
+        }
+        if let Some(v) = patch.order {
+            item.order = v;
+        }
         let updated = item.clone();
         cfg.presets.sort_by_key(|p| p.order);
         let all = cfg.presets.clone();
@@ -516,7 +551,12 @@ impl SerialEngine {
 
     /// 手动录制状态（与串口自动日志独立）
     pub fn record_status(&self) -> Option<LogStatus> {
-        self.inner.record.lock().unwrap().as_ref().map(|w| w.status())
+        self.inner
+            .record
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|w| w.status())
     }
 
     /// 开始录制：在软件 temp/ 目录另建一个独立 .log 文件
@@ -701,7 +741,10 @@ fn render_inputs_equal(a: &AppConfig, b: &AppConfig) -> bool {
 
 fn render_stored_frame(stored: &StoredFrame, cache: &RenderCache, need_hex: bool) -> LogFrame {
     let (hex, text) = if stored.direction == Direction::System {
-        (String::new(), stored.system_text.clone().unwrap_or_default())
+        (
+            String::new(),
+            stored.system_text.clone().unwrap_or_default(),
+        )
     } else {
         match cache.display.mode {
             crate::models::DisplayMode::Text => {
@@ -861,25 +904,25 @@ fn ingest_frame(
     if direction == Direction::Rx || include_tx {
         // Hex 显示 + 文本日志时才需要额外解码一次；其余组合直接复用已渲染字段
         let log_owned;
-        let log_frame: &LogFrame =
-            if log_format == LogFormat::Text && cache.display.mode == crate::models::DisplayMode::Hex
-            {
-                log_owned = LogFrame {
-                    id: frame.id,
-                    direction: frame.direction,
-                    timestamp: frame.timestamp,
-                    delta_ms: frame.delta_ms,
-                    timestamp_text: String::new(),
-                    raw: frame.raw.clone(),
-                    text: decode_bytes(frame.raw.as_slice(), cache.display.encoding),
-                    hex: String::new(),
-                    filtered_out: frame.filtered_out,
-                    highlights: Vec::new(),
-                };
-                &log_owned
-            } else {
-                frame.as_ref()
+        let log_frame: &LogFrame = if log_format == LogFormat::Text
+            && cache.display.mode == crate::models::DisplayMode::Hex
+        {
+            log_owned = LogFrame {
+                id: frame.id,
+                direction: frame.direction,
+                timestamp: frame.timestamp,
+                delta_ms: frame.delta_ms,
+                timestamp_text: String::new(),
+                raw: frame.raw.clone(),
+                text: decode_bytes(frame.raw.as_slice(), cache.display.encoding),
+                hex: String::new(),
+                filtered_out: frame.filtered_out,
+                highlights: Vec::new(),
             };
+            &log_owned
+        } else {
+            frame.as_ref()
+        };
         // 与界面「日志分析」一致：命中高亮规则、未被显示过滤器隐藏且会显示在当前会话中的帧
         let analyzed = analyzed_for_log(&frame, direction, cache.display.show_echo);
         let mut log_err = None;
@@ -929,9 +972,18 @@ fn ingest_frame(
     let visible = !frame.filtered_out
         && direction != Direction::System
         && (direction == Direction::Rx || cache.display.show_echo);
-    let result = if need_return { Some((*frame).clone()) } else { None };
+    let result = if need_return {
+        Some((*frame).clone())
+    } else {
+        None
+    };
     if visible {
-        emit(inner, EngineEvent::Frame { frame: frame.clone() });
+        emit(
+            inner,
+            EngineEvent::Frame {
+                frame: frame.clone(),
+            },
+        );
     }
     // 节流推送统计（字节数 / 速率 / 时长），避免每帧都广播整份状态
     let status_to_emit = {
@@ -963,18 +1015,39 @@ where
     Ok(f(&mut port)?)
 }
 
-fn connect_inner(inner: &Arc<EngineInner>, override_settings: Option<PortSettings>) -> Result<ConnectionStatus> {
-    disconnect_inner(inner)?;
-    let mut cfg = inner.config.write().unwrap();
-    if let Some(s) = override_settings {
-        cfg.port = s.clone();
-    }
-    let settings = cfg.port.clone();
-    if settings.name.trim().is_empty() {
-        return Err(CoreError::Config("请先选择串口".into()));
-    }
-    inner.save_config_locked(&cfg)?;
-    drop(cfg);
+fn connect_inner(
+    inner: &Arc<EngineInner>,
+    override_settings: Option<PortSettings>,
+) -> Result<ConnectionStatus> {
+    // 手动连接：先取消可能正在进行的自动重连，再关闭旧连接
+    cancel_reconnect(inner);
+    drop_connection(inner)?;
+    open_connection(inner, override_settings)
+}
+
+/// 实际打开串口并启动接收线程（调用方需确保当前未连接；重连线程也直接调用这里）
+fn open_connection(
+    inner: &Arc<EngineInner>,
+    override_settings: Option<PortSettings>,
+) -> Result<ConnectionStatus> {
+    let settings = {
+        let mut cfg = inner.config.write().unwrap();
+        if let Some(s) = override_settings {
+            cfg.port = s;
+            let settings = cfg.port.clone();
+            if settings.name.trim().is_empty() {
+                return Err(CoreError::Config("请先选择串口".into()));
+            }
+            inner.save_config_locked(&cfg)?;
+            settings
+        } else {
+            let settings = cfg.port.clone();
+            if settings.name.trim().is_empty() {
+                return Err(CoreError::Config("请先选择串口".into()));
+            }
+            settings
+        }
+    };
 
     let write_port = port::open_serial(&settings, true, true)?;
     // 读写分离：读线程使用独立句柄（dup），避免阻塞读与写入抢锁造成发送饥饿
@@ -992,6 +1065,8 @@ fn connect_inner(inner: &Arc<EngineInner>, override_settings: Option<PortSetting
             rt.status.connected_at = Some(Local::now());
             rt.status.dtr = true;
             rt.status.rts = true;
+            rt.status.reconnecting = false;
+            rt.status.reconnect_attempt = 0;
             rt.status.clone()
         };
         emit(inner, EngineEvent::ConnectionChanged { status });
@@ -1003,7 +1078,13 @@ fn connect_inner(inner: &Arc<EngineInner>, override_settings: Option<PortSetting
     let reader = thread::Builder::new()
         .name(format!("serial-read-{}", reader_name))
         .spawn(move || {
-            read_loop(reader_inner, read_port, reader_stop, generation, &reader_name);
+            read_loop(
+                reader_inner,
+                read_port,
+                reader_stop,
+                generation,
+                &reader_name,
+            );
         })
         .map_err(|e| CoreError::Config(format!("启动接收线程失败: {}", e)))?;
 
@@ -1021,7 +1102,12 @@ fn connect_inner(inner: &Arc<EngineInner>, override_settings: Option<PortSetting
     let auto_log = inner.config.read().unwrap().log.auto_start_on_connect;
     if auto_log {
         if let Err(e) = start_logging_inner(inner, None) {
-            emit(inner, EngineEvent::Error { message: format!("自动开启日志失败: {}", e) });
+            emit(
+                inner,
+                EngineEvent::Error {
+                    message: format!("自动开启日志失败: {}", e),
+                },
+            );
         }
     }
 
@@ -1105,23 +1191,156 @@ fn read_loop(
     }
 
     if fatal {
-        disconnect_if_current(&inner, generation);
+        connection_lost_if_current(&inner, generation);
     }
 }
 
-fn disconnect_if_current(inner: &EngineInner, generation: u64) {
-    let current = inner
-        .port
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(|h| h.generation);
+fn connection_lost_if_current(inner: &Arc<EngineInner>, generation: u64) {
+    let current = inner.port.lock().unwrap().as_ref().map(|h| h.generation);
     if current == Some(generation) {
-        disconnect_inner(inner).ok();
+        handle_connection_lost(inner);
+    }
+}
+
+/// 意外断线：关闭当前连接，并在启用自动重连时启动退避重连线程
+fn handle_connection_lost(inner: &Arc<EngineInner>) {
+    let was_connected = inner.stats.lock().unwrap().status.connected;
+    if !was_connected {
+        return;
+    }
+    let auto_reconnect = inner.config.read().unwrap().port.auto_reconnect;
+    let _ = drop_connection(inner);
+    if auto_reconnect {
+        schedule_reconnect(inner);
+    } else {
+        post_system(inner, "warn", "串口已断开（未开启自动重连）");
+    }
+}
+
+fn schedule_reconnect(inner: &Arc<EngineInner>) {
+    // 若已有重连线程则先停掉旧的
+    cancel_reconnect(inner);
+    let stop = Arc::new(AtomicBool::new(false));
+    let status = {
+        let mut rt = inner.stats.lock().unwrap();
+        rt.status.reconnecting = true;
+        rt.status.reconnect_attempt = 0;
+        rt.status.clone()
+    };
+    emit(inner, EngineEvent::ConnectionChanged { status });
+    post_system(
+        inner,
+        "warn",
+        format!(
+            "串口 {} 已断开，正在自动重连…",
+            inner.config.read().unwrap().port.name
+        ),
+    );
+
+    let thread_stop = stop.clone();
+    let thread_inner = inner.clone();
+    let spawned = thread::Builder::new()
+        .name("serial-reconnect".into())
+        .spawn(move || {
+            let delays = [300u64, 700, 1500, 3000, 5000];
+            let mut attempt = 0u32;
+            loop {
+                if thread_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                if !thread_inner.config.read().unwrap().port.auto_reconnect {
+                    break;
+                }
+                let delay = delays[(attempt as usize).min(delays.len() - 1)];
+                sleep_interruptible(delay, &thread_stop);
+                if thread_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                attempt += 1;
+                match open_connection(&thread_inner, None) {
+                    Ok(_) => {
+                        post_system(&thread_inner, "info", "串口已重新连接");
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::debug!(attempt, error = %e, "自动重连失败，稍后重试");
+                        let status = {
+                            let mut rt = thread_inner.stats.lock().unwrap();
+                            if rt.status.connected {
+                                None
+                            } else {
+                                rt.status.reconnecting = true;
+                                rt.status.reconnect_attempt = attempt;
+                                Some(rt.status.clone())
+                            }
+                        };
+                        if let Some(status) = status {
+                            emit(&thread_inner, EngineEvent::ConnectionChanged { status });
+                        }
+                    }
+                }
+            }
+            // 线程自行退出（取消 / 关闭自动重连）时清理重连状态
+            let status = {
+                let mut rt = thread_inner.stats.lock().unwrap();
+                if rt.status.reconnecting && !rt.status.connected {
+                    rt.status.reconnecting = false;
+                    rt.status.reconnect_attempt = 0;
+                    Some(rt.status.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(status) = status {
+                emit(&thread_inner, EngineEvent::ConnectionChanged { status });
+            }
+        });
+    match spawned {
+        Ok(thread) => {
+            *inner.reconnect.lock().unwrap() = Some(ReconnectHandle {
+                stop,
+                thread: Some(thread),
+            });
+        }
+        Err(e) => {
+            emit(
+                inner,
+                EngineEvent::Error {
+                    message: format!("启动自动重连线程失败: {}", e),
+                },
+            );
+        }
+    }
+}
+
+fn sleep_interruptible(ms: u64, stop: &AtomicBool) {
+    let mut left = ms;
+    while left > 0 && !stop.load(Ordering::Relaxed) {
+        let step = left.min(25);
+        thread::sleep(Duration::from_millis(step));
+        left -= step;
+    }
+}
+
+fn cancel_reconnect(inner: &EngineInner) {
+    let handle = inner.reconnect.lock().unwrap().take();
+    if let Some(mut h) = handle {
+        h.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = h.thread.take() {
+            if thread.thread().id() != std::thread::current().id() {
+                let _ = thread.join();
+            }
+        }
     }
 }
 
 fn disconnect_inner(inner: &EngineInner) -> Result<ConnectionStatus> {
+    // 用户主动断开时取消自动重连
+    cancel_reconnect(inner);
+    drop_connection(inner)
+}
+
+fn drop_connection(inner: &EngineInner) -> Result<ConnectionStatus> {
     let was_connected = inner.stats.lock().unwrap().status.connected;
     stop_timer_inner(inner);
     stop_auto_send_inner(inner);
@@ -1149,9 +1368,16 @@ fn disconnect_inner(inner: &EngineInner) -> Result<ConnectionStatus> {
         rt.status.connected_at = None;
         rt.status.dtr = false;
         rt.status.rts = false;
+        rt.status.reconnecting = false;
+        rt.status.reconnect_attempt = 0;
         rt.status.clone()
     };
-    emit(inner, EngineEvent::ConnectionChanged { status: status.clone() });
+    emit(
+        inner,
+        EngineEvent::ConnectionChanged {
+            status: status.clone(),
+        },
+    );
     Ok(status)
 }
 
@@ -1159,7 +1385,11 @@ fn send_inner(inner: &EngineInner, req: SendRequest) -> Result<LogFrame> {
     send_inner_opts(inner, req, true)
 }
 
-fn send_inner_opts(inner: &EngineInner, req: SendRequest, record_history: bool) -> Result<LogFrame> {
+fn send_inner_opts(
+    inner: &EngineInner,
+    req: SendRequest,
+    record_history: bool,
+) -> Result<LogFrame> {
     let (format, encoding, line_ending, echo) = {
         let cfg = inner.config.read().unwrap();
         (
@@ -1353,7 +1583,12 @@ fn stop_auto_send_inner(inner: &EngineInner) -> AutoSendStatus {
     }
     let status = auto_send_status_inner(inner);
     if stopped {
-        emit(inner, EngineEvent::AutoSendChanged { status: status.clone() });
+        emit(
+            inner,
+            EngineEvent::AutoSendChanged {
+                status: status.clone(),
+            },
+        );
     }
     status
 }
@@ -1368,7 +1603,12 @@ fn set_auto_send_items_inner(
     inner.save_config_locked(&cfg)?;
     drop(cfg);
     let status = auto_send_status_inner(inner);
-    emit(inner, EngineEvent::AutoSendChanged { status: status.clone() });
+    emit(
+        inner,
+        EngineEvent::AutoSendChanged {
+            status: status.clone(),
+        },
+    );
     Ok(status)
 }
 
@@ -1491,7 +1731,12 @@ fn start_auto_send_inner(inner: &Arc<EngineInner>) -> Result<AutoSendStatus> {
         thread: handle,
     });
     let status = auto_send_status_inner(inner);
-    emit(inner, EngineEvent::AutoSendChanged { status: status.clone() });
+    emit(
+        inner,
+        EngineEvent::AutoSendChanged {
+            status: status.clone(),
+        },
+    );
     Ok(status)
 }
 
@@ -1533,7 +1778,12 @@ fn start_logging_inner(inner: &EngineInner, dir_override: Option<PathBuf>) -> Re
     let _ = writer.flush();
     let status = writer.status();
     *inner.log.lock().unwrap() = Some(writer);
-    emit(inner, EngineEvent::LogChanged { status: status.clone() });
+    emit(
+        inner,
+        EngineEvent::LogChanged {
+            status: status.clone(),
+        },
+    );
     Ok(status)
 }
 
@@ -1545,7 +1795,12 @@ fn stop_logging_inner(inner: &EngineInner) -> LogStatus {
     drop(writer);
     let cfg = inner.config.read().unwrap();
     let status = empty_status(&cfg.log);
-    emit(inner, EngineEvent::LogChanged { status: status.clone() });
+    emit(
+        inner,
+        EngineEvent::LogChanged {
+            status: status.clone(),
+        },
+    );
     status
 }
 
@@ -1573,7 +1828,12 @@ fn start_recording_inner(inner: &EngineInner) -> Result<LogStatus> {
     let _ = writer.flush();
     let status = writer.status();
     *inner.record.lock().unwrap() = Some(writer);
-    emit(inner, EngineEvent::RecordChanged { status: Some(status.clone()) });
+    emit(
+        inner,
+        EngineEvent::RecordChanged {
+            status: Some(status.clone()),
+        },
+    );
     Ok(status)
 }
 
@@ -1584,7 +1844,12 @@ fn stop_recording_inner(inner: &EngineInner) -> Option<LogStatus> {
         w.status()
     });
     drop(writer);
-    emit(inner, EngineEvent::RecordChanged { status: status.clone() });
+    emit(
+        inner,
+        EngineEvent::RecordChanged {
+            status: status.clone(),
+        },
+    );
     status
 }
 
@@ -1597,7 +1862,8 @@ fn sanitize_file_name(name: &str) -> String {
     without_ext
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ' || c.is_alphanumeric() {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ' ' || c.is_alphanumeric()
+            {
                 c
             } else {
                 '_'
@@ -1620,7 +1886,11 @@ fn next_available_path(path: &std::path::Path) -> PathBuf {
             return candidate;
         }
     }
-    parent.join(format!("{}_{}.log", stem, chrono::Local::now().timestamp_millis()))
+    parent.join(format!(
+        "{}_{}.log",
+        stem,
+        chrono::Local::now().timestamp_millis()
+    ))
 }
 
 fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<AppConfig> {
@@ -1634,13 +1904,27 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     let old_cfg = cfg.clone();
     let old_log = old_cfg.log.clone();
 
-    if let Some(p) = patch.port { cfg.port = p; }
-    if let Some(d) = patch.display { cfg.display = d; }
-    if let Some(f) = patch.filter { cfg.filter = f; }
-    if let Some(h) = patch.highlights { cfg.highlights = h; }
-    if let Some(l) = patch.log { cfg.log = l; }
-    if let Some(s) = patch.send { cfg.send = s; }
-    if let Some(a) = patch.auto_send { cfg.auto_send = a; }
+    if let Some(p) = patch.port {
+        cfg.port = p;
+    }
+    if let Some(d) = patch.display {
+        cfg.display = d;
+    }
+    if let Some(f) = patch.filter {
+        cfg.filter = f;
+    }
+    if let Some(h) = patch.highlights {
+        cfg.highlights = h;
+    }
+    if let Some(l) = patch.log {
+        cfg.log = l;
+    }
+    if let Some(s) = patch.send {
+        cfg.send = s;
+    }
+    if let Some(a) = patch.auto_send {
+        cfg.auto_send = a;
+    }
     // 仅在目录为空或用户确实更换了目录时才做可写探测，避免每次保存配置都创建/删除探针文件
     if cfg.log.dir.as_os_str().is_empty()
         || (cfg.log.dir != old_log.dir && !is_writable_dir(&cfg.log.dir))
@@ -1655,7 +1939,12 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     inner.config_version.fetch_add(1, Ordering::Release);
     drop(cfg);
     if auto_send_changed {
-        emit(inner, EngineEvent::AutoSendChanged { status: auto_send_status_inner(inner) });
+        emit(
+            inner,
+            EngineEvent::AutoSendChanged {
+                status: auto_send_status_inner(inner),
+            },
+        );
     }
     // 用户修改保存目录后立即创建，无需等到开始录制
     let _ = std::fs::create_dir_all(&new_cfg.log.dir);
@@ -1667,10 +1956,15 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
         Arc::new(RenderCache::build(&new_cfg))
     };
     *inner.render.write().unwrap() = cache;
-    emit(inner, EngineEvent::ConfigChanged { config: new_cfg.clone() });
+    emit(
+        inner,
+        EngineEvent::ConfigChanged {
+            config: new_cfg.clone(),
+        },
+    );
 
-    // 串口参数在线重配
-    if old_cfg.port != new_cfg.port && inner.stats.lock().unwrap().status.connected {
+    // 串口参数在线重配（忽略自动重连开关等界面字段）
+    if !old_cfg.port.same_serial(&new_cfg.port) && inner.stats.lock().unwrap().status.connected {
         if old_cfg.port.name == new_cfg.port.name {
             // 仅参数变化：以新参数重新打开
             connect_inner(inner, Some(new_cfg.port.clone()))?;
@@ -1684,7 +1978,12 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     if old_log != new_cfg.log && was_logging {
         stop_logging_inner(inner);
         if let Err(e) = start_logging_inner(inner, None) {
-            emit(inner, EngineEvent::Error { message: format!("更新日志设置失败: {}", e) });
+            emit(
+                inner,
+                EngineEvent::Error {
+                    message: format!("更新日志设置失败: {}", e),
+                },
+            );
         }
     }
 
@@ -1717,9 +2016,8 @@ fn start_config_saver(inner: &Arc<EngineInner>) {
                 }
                 // 防抖 350ms：期间若又有新的保存请求则重新计时
                 loop {
-                    let (guard, timeout) = cv
-                        .wait_timeout(dirty, Duration::from_millis(350))
-                        .unwrap();
+                    let (guard, timeout) =
+                        cv.wait_timeout(dirty, Duration::from_millis(350)).unwrap();
                     dirty = guard;
                     if stop.load(Ordering::Relaxed) || timeout.timed_out() {
                         break;
@@ -1750,7 +2048,12 @@ fn start_scanner(inner: &Arc<EngineInner>) {
     let thread_inner = inner.clone();
     let thread_stop = stop.clone();
     let mut last = port::list_ports();
-    emit(inner, EngineEvent::PortsChanged { ports: last.clone() });
+    emit(
+        inner,
+        EngineEvent::PortsChanged {
+            ports: last.clone(),
+        },
+    );
 
     let handle = thread::Builder::new()
         .name("serial-scanner".into())
@@ -1763,7 +2066,12 @@ fn start_scanner(inner: &Arc<EngineInner>) {
                 let current = port::list_ports();
                 if current != last {
                     last = current.clone();
-                    emit(&thread_inner, EngineEvent::PortsChanged { ports: current.clone() });
+                    emit(
+                        &thread_inner,
+                        EngineEvent::PortsChanged {
+                            ports: current.clone(),
+                        },
+                    );
 
                     // 当前已连接的端口被拔出
                     let connected = thread_inner.stats.lock().unwrap().status.port.clone();
@@ -1775,14 +2083,17 @@ fn start_scanner(inner: &Arc<EngineInner>) {
                                     message: format!("串口 {} 已断开", name),
                                 },
                             );
-                            disconnect_inner(&thread_inner).ok();
+                            handle_connection_lost(&thread_inner);
                         }
                     }
                 }
             }
         })
         .expect("启动串口扫描线程失败");
-    *inner.scanner.lock().unwrap() = Some(ScannerHandle { stop, thread: handle });
+    *inner.scanner.lock().unwrap() = Some(ScannerHandle {
+        stop,
+        thread: handle,
+    });
 }
 
 #[cfg(test)]
@@ -1845,7 +2156,10 @@ mod tests {
         let stored = rx_stored(b"hello");
         let frame = render_stored_frame(&stored, &cache, false);
         assert!(frame.hex.is_empty(), "文本显示模式无需预生成 HEX");
-        assert!(Arc::ptr_eq(&frame.raw, &stored.raw), "原始字节应共享而非深拷贝");
+        assert!(
+            Arc::ptr_eq(&frame.raw, &stored.raw),
+            "原始字节应共享而非深拷贝"
+        );
 
         let hex_frame = render_stored_frame(&stored, &cache, true);
         assert_eq!(hex_frame.hex, "68 65 6C 6C 6F");

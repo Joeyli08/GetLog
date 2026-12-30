@@ -540,8 +540,7 @@ impl GetLogApp {
                     ui.add_space(6.0);
                     if let Some(tex) = &self.logo {
                         ui.add(
-                            egui::Image::new((tex.id(), egui::vec2(68.0, 68.0)))
-                                .corner_radius(16),
+                            egui::Image::new((tex.id(), egui::vec2(68.0, 68.0))).corner_radius(16),
                         );
                     }
                     ui.add_space(8.0);
@@ -554,9 +553,14 @@ impl GetLogApp {
                         theme::PRIMARY_DARK,
                     );
                     let pill_w = ver_galley.size().x + 24.0;
-                    let (pill_area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
-                    let pill_rect = egui::Rect::from_center_size(pill_area.center(), egui::vec2(pill_w, 22.0));
-                    ui.painter().rect_filled(pill_rect, 9.0, theme::PRIMARY_SOFT);
+                    let (pill_area, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 24.0),
+                        Sense::hover(),
+                    );
+                    let pill_rect =
+                        egui::Rect::from_center_size(pill_area.center(), egui::vec2(pill_w, 22.0));
+                    ui.painter()
+                        .rect_filled(pill_rect, 9.0, theme::PRIMARY_SOFT);
                     ui.painter().galley(
                         egui::pos2(
                             pill_rect.center().x - ver_galley.size().x / 2.0,
@@ -591,7 +595,10 @@ impl GetLogApp {
                     let link_size = link_galley.size();
                     let row_w = label_size.x + gap + link_size.x;
                     let row_h = link_size.y.max(22.0);
-                    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::hover());
+                    let (area, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), row_h),
+                        Sense::hover(),
+                    );
                     let start_x = area.center().x - row_w / 2.0;
                     ui.painter().galley(
                         egui::pos2(start_x, area.center().y - label_size.y / 2.0),
@@ -603,8 +610,10 @@ impl GetLogApp {
                         area.center().y - link_size.y / 2.0,
                     );
                     let rect = egui::Rect::from_min_size(link_pos, link_size);
-                    let resp = ui.interact(rect, ui.id().with("about_open_source_link"), Sense::click());
-                    ui.painter().galley(link_pos, link_galley, theme::PRIMARY_DARK);
+                    let resp =
+                        ui.interact(rect, ui.id().with("about_open_source_link"), Sense::click());
+                    ui.painter()
+                        .galley(link_pos, link_galley, theme::PRIMARY_DARK);
                     ui.painter().line_segment(
                         [
                             egui::pos2(rect.left(), rect.bottom() + 1.5),
@@ -625,7 +634,10 @@ impl GetLogApp {
                     Layout::right_to_left(Align::Center),
                     |ui| {
                         if ui
-                            .add(egui::Button::new(RichText::new("关闭").size(12.5)).min_size(egui::vec2(72.0, 28.0)))
+                            .add(
+                                egui::Button::new(RichText::new("关闭").size(12.5))
+                                    .min_size(egui::vec2(72.0, 28.0)),
+                            )
                             .clicked()
                         {
                             close = true;
@@ -650,10 +662,24 @@ impl GetLogApp {
             .default_pos(centered_pos(ctx, 430.0, 330.0))
             .show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(RichText::new("名称").size(11.5).strong().color(theme::MUTED));
-                ui.add(egui::TextEdit::singleline(&mut self.auto_add.name).hint_text("例如 开机指令").desired_width(f32::INFINITY));
+                ui.label(
+                    RichText::new("名称")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::MUTED),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.auto_add.name)
+                        .hint_text("例如 开机指令")
+                        .desired_width(f32::INFINITY),
+                );
                 ui.add_space(4.0);
-                ui.label(RichText::new("发送内容（文本可直接写 \\r\\n 表示回车换行）").size(11.5).strong().color(theme::MUTED));
+                ui.label(
+                    RichText::new("发送内容（文本可直接写 \\r\\n 表示回车换行）")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::MUTED),
+                );
                 ui.add(
                     egui::TextEdit::multiline(&mut self.auto_add.content)
                         .hint_text("AT+RST\\r\\n")
@@ -664,31 +690,67 @@ impl GetLogApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("格式").size(11.5).strong().color(theme::MUTED));
+                        ui.label(
+                            RichText::new("格式")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
                         egui::ComboBox::from_id_salt("am_format")
                             .width(180.0)
                             .selected_text(send_format_label(self.auto_add.format))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.auto_add.format, SendFormat::Text, "文本");
-                                ui.selectable_value(&mut self.auto_add.format, SendFormat::Hex, "HEX");
+                                ui.selectable_value(
+                                    &mut self.auto_add.format,
+                                    SendFormat::Text,
+                                    "文本",
+                                );
+                                ui.selectable_value(
+                                    &mut self.auto_add.format,
+                                    SendFormat::Hex,
+                                    "HEX",
+                                );
                             });
                     });
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("发送间隔（ms）").size(11.5).strong().color(theme::MUTED));
-                        ui.add(egui::DragValue::new(&mut self.auto_add.interval).range(10..=600_000).speed(10.0));
+                        ui.label(
+                            RichText::new("发送间隔（ms）")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut self.auto_add.interval)
+                                .range(10..=600_000)
+                                .speed(10.0),
+                        );
                     });
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("发送次数（0=不限）").size(11.5).strong().color(theme::MUTED));
-                        ui.add(egui::DragValue::new(&mut self.auto_add.repeat).range(0..=999_999).speed(1.0));
+                        ui.label(
+                            RichText::new("发送次数（0=不限）")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut self.auto_add.repeat)
+                                .range(0..=999_999)
+                                .speed(1.0),
+                        );
                     });
                 });
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("添加").size(13.0).strong().color(Color32::WHITE))
-                                .fill(theme::PRIMARY)
-                                .min_size(egui::vec2(76.0, 30.0)),
+                            egui::Button::new(
+                                RichText::new("添加")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::PRIMARY)
+                            .min_size(egui::vec2(76.0, 30.0)),
                         )
                         .clicked()
                     {
@@ -740,10 +802,24 @@ impl GetLogApp {
             .default_pos(centered_pos(ctx, 420.0, 300.0))
             .show(ctx, |ui| {
                 ui.set_width(410.0);
-                ui.label(RichText::new("名称").size(11.5).strong().color(theme::MUTED));
-                ui.add(egui::TextEdit::singleline(&mut self.preset_add.title).hint_text("例如 AT").desired_width(f32::INFINITY));
+                ui.label(
+                    RichText::new("名称")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::MUTED),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.preset_add.title)
+                        .hint_text("例如 AT")
+                        .desired_width(f32::INFINITY),
+                );
                 ui.add_space(4.0);
-                ui.label(RichText::new("发送内容").size(11.5).strong().color(theme::MUTED));
+                ui.label(
+                    RichText::new("发送内容")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::MUTED),
+                );
                 ui.add(
                     egui::TextEdit::multiline(&mut self.preset_add.content)
                         .hint_text("AT")
@@ -754,27 +830,84 @@ impl GetLogApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("格式").size(11.5).strong().color(theme::MUTED));
+                        ui.label(
+                            RichText::new("格式")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
                         egui::ComboBox::from_id_salt("pm_format")
-                            .width(180.0)
+                            .width(150.0)
                             .selected_text(send_format_label(self.preset_add.format))
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.preset_add.format, SendFormat::Text, "文本");
-                                ui.selectable_value(&mut self.preset_add.format, SendFormat::Hex, "HEX");
+                                ui.selectable_value(
+                                    &mut self.preset_add.format,
+                                    SendFormat::Text,
+                                    "文本",
+                                );
+                                ui.selectable_value(
+                                    &mut self.preset_add.format,
+                                    SendFormat::Hex,
+                                    "HEX",
+                                );
                             });
                     });
                     ui.vertical(|ui| {
-                        ui.label(RichText::new("发送前延时（ms）").size(11.5).strong().color(theme::MUTED));
-                        ui.add(egui::DragValue::new(&mut self.preset_add.delay_ms).range(0..=60_000).speed(10.0));
+                        ui.label(
+                            RichText::new("发送前延时（ms）")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        ui.add(
+                            egui::DragValue::new(&mut self.preset_add.delay_ms)
+                                .range(0..=60_000)
+                                .speed(10.0),
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("分组（留空为默认分组，可输入新名称）")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.preset_add.group)
+                                .hint_text("例如 初始化 / 查询")
+                                .desired_width(190.0),
+                        );
+                    });
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("快捷键（可选）")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.preset_add.shortcut)
+                                .hint_text("如 Alt+1 或 F2")
+                                .desired_width(180.0),
+                        )
+                        .on_hover_text("支持 F1~F12 或 Ctrl/Alt/Shift+数字/字母，留空不绑定");
                     });
                 });
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("添加").size(13.0).strong().color(Color32::WHITE))
-                                .fill(theme::PRIMARY)
-                                .min_size(egui::vec2(76.0, 30.0)),
+                            egui::Button::new(
+                                RichText::new("添加")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::PRIMARY)
+                            .min_size(egui::vec2(76.0, 30.0)),
                         )
                         .clicked()
                     {
@@ -791,9 +924,27 @@ impl GetLogApp {
                 self.show_preset_add = true;
                 return;
             }
+            let shortcut_raw = self.preset_add.shortcut.trim();
+            let shortcut = if shortcut_raw.is_empty() {
+                None
+            } else {
+                match super::normalize_shortcut(shortcut_raw) {
+                    Some(s) => Some(s),
+                    None => {
+                        self.toast(format!(
+                            "快捷键格式无效：{}（示例：Alt+1、F2、Ctrl+Shift+A）",
+                            shortcut_raw
+                        ));
+                        self.show_preset_add = true;
+                        return;
+                    }
+                }
+            };
             let mut p = PresetCommand::new(title, content);
             p.format = self.preset_add.format;
             p.delay_ms = self.preset_add.delay_ms;
+            p.group = self.preset_add.group.trim().to_string();
+            p.shortcut = shortcut;
             p.order = self.preset_draft.len() as i32;
             p.pinned = true;
             p.content = super::esc_ctrl(&p.content);
@@ -820,7 +971,11 @@ impl GetLogApp {
         let mut do_save = false;
         let mut do_cancel = false;
         let mut open_custom: Option<ColorTarget> = None;
-        let title = if edit.index.is_some() { "编辑过滤关键词" } else { "添加过滤关键词" };
+        let title = if edit.index.is_some() {
+            "编辑过滤关键词"
+        } else {
+            "添加过滤关键词"
+        };
         egui::Window::new(title)
             .open(&mut open)
             .collapsible(false)
@@ -832,7 +987,12 @@ impl GetLogApp {
                 // 关键词
                 theme::section_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new("关键词").size(11.5).strong().color(theme::MUTED));
+                    ui.label(
+                        RichText::new("关键词")
+                            .size(11.5)
+                            .strong()
+                            .color(theme::MUTED),
+                    );
                     ui.add_space(3.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut edit.draft.keyword)
@@ -843,16 +1003,33 @@ impl GetLogApp {
                 });
                 ui.add_space(8.0);
                 // 字色：标题 + 色块 + 其他颜色
-                color_picker_section(ui, &mut edit.draft.color, "字色", ColorTarget::Text, &mut open_custom);
+                color_picker_section(
+                    ui,
+                    &mut edit.draft.color,
+                    "字色",
+                    ColorTarget::Text,
+                    &mut open_custom,
+                );
                 ui.add_space(8.0);
                 // 填充色：标题 + 色块 + 其他颜色
-                color_picker_section(ui, &mut edit.draft.background, "填充色", ColorTarget::Fill, &mut open_custom);
+                color_picker_section(
+                    ui,
+                    &mut edit.draft.background,
+                    "填充色",
+                    ColorTarget::Fill,
+                    &mut open_custom,
+                );
                 ui.add_space(8.0);
                 // 匹配方式
                 theme::section_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("匹配方式").size(11.5).strong().color(theme::MUTED));
+                        ui.label(
+                            RichText::new("匹配方式")
+                                .size(11.5)
+                                .strong()
+                                .color(theme::MUTED),
+                        );
                         ui.checkbox(&mut edit.draft.regex, "正则");
                         ui.checkbox(&mut edit.draft.case_sensitive, "区分大小写");
                     });
@@ -861,10 +1038,16 @@ impl GetLogApp {
                 // 预览
                 theme::section_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new("预览").size(11.5).strong().color(theme::MUTED));
+                    ui.label(
+                        RichText::new("预览")
+                            .size(11.5)
+                            .strong()
+                            .color(theme::MUTED),
+                    );
                     ui.add_space(4.0);
                     let fg = theme::parse_hex_color(&edit.draft.color).unwrap_or(theme::TEXT);
-                    let bg = theme::parse_hex_color(&edit.draft.background).unwrap_or(Color32::TRANSPARENT);
+                    let bg = theme::parse_hex_color(&edit.draft.background)
+                        .unwrap_or(Color32::TRANSPARENT);
                     let kw_txt = if edit.draft.keyword.is_empty() {
                         "关键词预览".to_string()
                     } else {
@@ -883,15 +1066,27 @@ impl GetLogApp {
                 });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new("取消").min_size(egui::vec2(68.0, 30.0))).clicked() {
+                    if ui
+                        .add(egui::Button::new("取消").min_size(egui::vec2(68.0, 30.0)))
+                        .clicked()
+                    {
                         do_cancel = true;
                     }
-                    let label = if edit.index.is_some() { "保存" } else { "添加" };
+                    let label = if edit.index.is_some() {
+                        "保存"
+                    } else {
+                        "添加"
+                    };
                     if ui
                         .add(
-                            egui::Button::new(RichText::new(label).size(13.0).strong().color(Color32::WHITE))
-                                .fill(theme::PRIMARY)
-                                .min_size(egui::vec2(86.0, 30.0)),
+                            egui::Button::new(
+                                RichText::new(label)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::PRIMARY)
+                            .min_size(egui::vec2(86.0, 30.0)),
                         )
                         .clicked()
                     {
@@ -910,7 +1105,13 @@ impl GetLogApp {
                 ColorTarget::Fill => [0xFF, 0xFF, 0x00],
             };
             let (h, s, v) = theme::rgb_to_hsv(theme::hex_to_rgb(&cur, fallback));
-            edit.custom = Some(CustomColor { target, h, s, v, original: cur });
+            edit.custom = Some(CustomColor {
+                target,
+                h,
+                s,
+                v,
+                original: cur,
+            });
         }
         custom_color_window(ctx, &mut edit);
 
@@ -984,14 +1185,24 @@ impl GetLogApp {
                         .color(theme::MUTED),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("文件名称").size(11.5).strong().color(theme::MUTED));
+                ui.label(
+                    RichText::new("文件名称")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::MUTED),
+                );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.rename_draft.name)
                         .desired_width(f32::INFINITY)
                         .font(theme::font_mono(12.5)),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("保存文件夹").size(11.5).strong().color(theme::MUTED));
+                ui.label(
+                    RichText::new("保存文件夹")
+                        .size(11.5)
+                        .strong()
+                        .color(theme::MUTED),
+                );
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.rename_draft.dir)
@@ -1003,7 +1214,10 @@ impl GetLogApp {
                         let start = if typed.is_dir() {
                             Some(typed)
                         } else {
-                            typed.parent().filter(|p| p.is_dir()).map(|p| p.to_path_buf())
+                            typed
+                                .parent()
+                                .filter(|p| p.is_dir())
+                                .map(|p| p.to_path_buf())
                         };
                         let mut dialog = rfd::FileDialog::new();
                         if let Some(dir) = start {
@@ -1016,14 +1230,22 @@ impl GetLogApp {
                 });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new("取消").min_size(egui::vec2(68.0, 30.0))).clicked() {
+                    if ui
+                        .add(egui::Button::new("取消").min_size(egui::vec2(68.0, 30.0)))
+                        .clicked()
+                    {
                         do_cancel = true;
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("保存").size(13.0).strong().color(Color32::WHITE))
-                                .fill(theme::PRIMARY)
-                                .min_size(egui::vec2(86.0, 30.0)),
+                            egui::Button::new(
+                                RichText::new("保存")
+                                    .size(13.0)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::PRIMARY)
+                            .min_size(egui::vec2(86.0, 30.0)),
                         )
                         .clicked()
                     {
@@ -1128,7 +1350,12 @@ fn color_picker_section(
             } else {
                 value.trim().to_uppercase()
             };
-            ui.label(RichText::new(hex_txt).size(11.0).monospace().color(theme::MUTED));
+            ui.label(
+                RichText::new(hex_txt)
+                    .size(11.0)
+                    .monospace()
+                    .color(theme::MUTED),
+            );
         });
         ui.add_space(4.0);
         // 标准色色块
@@ -1207,12 +1434,22 @@ fn custom_color_window(ctx: &egui::Context, edit: &mut FilterEdit) {
                 let (r1, _) = ui.allocate_exact_size(egui::vec2(30.0, 24.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(r1, 4.0, old_col);
-                p.rect_stroke(r1, 4.0, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
+                p.rect_stroke(
+                    r1,
+                    4.0,
+                    Stroke::new(1.0_f32, theme::LINE),
+                    egui::StrokeKind::Inside,
+                );
                 ui.label(RichText::new("新增").size(11.0).color(theme::MUTED));
                 let (r2, _) = ui.allocate_exact_size(egui::vec2(30.0, 24.0), Sense::hover());
                 let p = ui.painter();
                 p.rect_filled(r2, 4.0, new_col);
-                p.rect_stroke(r2, 4.0, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
+                p.rect_stroke(
+                    r2,
+                    4.0,
+                    Stroke::new(1.0_f32, theme::LINE),
+                    egui::StrokeKind::Inside,
+                );
                 ui.label(
                     RichText::new(theme::rgb_to_hex(rgb))
                         .size(11.5)
@@ -1223,7 +1460,8 @@ fn custom_color_window(ctx: &egui::Context, edit: &mut FilterEdit) {
             ui.add_space(8.0);
 
             // 饱和度 / 明度方块
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(292.0, 152.0), Sense::click_and_drag());
+            let (rect, resp) =
+                ui.allocate_exact_size(egui::vec2(292.0, 152.0), Sense::click_and_drag());
             let hue_rgb = theme::hsv_to_rgb(cc.h, 1.0, 1.0);
             let hue_col = Color32::from_rgb(hue_rgb[0], hue_rgb[1], hue_rgb[2]);
             let mut mesh = egui::Mesh::default();
@@ -1260,7 +1498,8 @@ fn custom_color_window(ctx: &egui::Context, edit: &mut FilterEdit) {
             ui.add_space(8.0);
 
             // 色相条
-            let (hrect, hresp) = ui.allocate_exact_size(egui::vec2(292.0, 16.0), Sense::click_and_drag());
+            let (hrect, hresp) =
+                ui.allocate_exact_size(egui::vec2(292.0, 16.0), Sense::click_and_drag());
             let segs = 72usize;
             let mut hmesh = egui::Mesh::default();
             for i in 0..segs {
@@ -1271,10 +1510,22 @@ fn custom_color_window(ctx: &egui::Context, edit: &mut FilterEdit) {
                 let x0 = hrect.left() + hrect.width() * (i as f32 / segs as f32);
                 let x1 = hrect.left() + hrect.width() * ((i + 1) as f32 / segs as f32);
                 let base = hmesh.vertices.len() as u32;
-                hmesh.colored_vertex(egui::pos2(x0, hrect.top()), Color32::from_rgb(c0[0], c0[1], c0[2]));
-                hmesh.colored_vertex(egui::pos2(x1, hrect.top()), Color32::from_rgb(c1[0], c1[1], c1[2]));
-                hmesh.colored_vertex(egui::pos2(x1, hrect.bottom()), Color32::from_rgb(c1[0], c1[1], c1[2]));
-                hmesh.colored_vertex(egui::pos2(x0, hrect.bottom()), Color32::from_rgb(c0[0], c0[1], c0[2]));
+                hmesh.colored_vertex(
+                    egui::pos2(x0, hrect.top()),
+                    Color32::from_rgb(c0[0], c0[1], c0[2]),
+                );
+                hmesh.colored_vertex(
+                    egui::pos2(x1, hrect.top()),
+                    Color32::from_rgb(c1[0], c1[1], c1[2]),
+                );
+                hmesh.colored_vertex(
+                    egui::pos2(x1, hrect.bottom()),
+                    Color32::from_rgb(c1[0], c1[1], c1[2]),
+                );
+                hmesh.colored_vertex(
+                    egui::pos2(x0, hrect.bottom()),
+                    Color32::from_rgb(c0[0], c0[1], c0[2]),
+                );
                 hmesh.add_triangle(base, base + 1, base + 2);
                 hmesh.add_triangle(base, base + 2, base + 3);
             }
@@ -1293,11 +1544,17 @@ fn custom_color_window(ctx: &egui::Context, edit: &mut FilterEdit) {
             }
             let hx = hrect.left() + hrect.width() * cc.h / 360.0;
             ui.painter().line_segment(
-                [egui::pos2(hx, hrect.top() - 2.0), egui::pos2(hx, hrect.bottom() + 2.0)],
+                [
+                    egui::pos2(hx, hrect.top() - 2.0),
+                    egui::pos2(hx, hrect.bottom() + 2.0),
+                ],
                 Stroke::new(2.5_f32, Color32::WHITE),
             );
             ui.painter().line_segment(
-                [egui::pos2(hx, hrect.top() - 2.0), egui::pos2(hx, hrect.bottom() + 2.0)],
+                [
+                    egui::pos2(hx, hrect.top() - 2.0),
+                    egui::pos2(hx, hrect.bottom() + 2.0),
+                ],
                 Stroke::new(1.0_f32, Color32::BLACK),
             );
             ui.add_space(10.0);
@@ -1305,14 +1562,22 @@ fn custom_color_window(ctx: &egui::Context, edit: &mut FilterEdit) {
                 egui::vec2(292.0, 30.0),
                 Layout::right_to_left(Align::Center),
                 |ui| {
-                    if ui.add(egui::Button::new("取消").min_size(egui::vec2(68.0, 28.0))).clicked() {
+                    if ui
+                        .add(egui::Button::new("取消").min_size(egui::vec2(68.0, 28.0)))
+                        .clicked()
+                    {
                         cancel = true;
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("确定").size(12.5).strong().color(Color32::WHITE))
-                                .fill(theme::PRIMARY)
-                                .min_size(egui::vec2(80.0, 28.0)),
+                            egui::Button::new(
+                                RichText::new("确定")
+                                    .size(12.5)
+                                    .strong()
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme::PRIMARY)
+                            .min_size(egui::vec2(80.0, 28.0)),
                         )
                         .clicked()
                     {
@@ -1360,7 +1625,6 @@ fn send_format_label(f: SendFormat) -> &'static str {
         SendFormat::Hex => "HEX",
     }
 }
-
 
 /// 设置页统一输入框：与编码 / 时间戳下拉框相同的白底细边框圆角风格
 fn styled_field(ui: &mut egui::Ui, value: &mut String, inner_width: f32) -> egui::Response {

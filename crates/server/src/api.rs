@@ -49,7 +49,10 @@ where
 {
     match tokio::task::spawn_blocking(f).await {
         Ok(res) => Ok(res?),
-        Err(e) => Err(ApiError(CoreError::Config(format!("后台任务执行失败: {}", e)))),
+        Err(e) => Err(ApiError(CoreError::Config(format!(
+            "后台任务执行失败: {}",
+            e
+        )))),
     }
 }
 
@@ -240,9 +243,7 @@ pub async fn auto_send_send_item(
     Path(id): Path<String>,
 ) -> ApiResult<LogFrame> {
     let engine = state.engine.clone();
-    Ok(Json(
-        blocking(move || engine.send_auto_item(&id)).await?,
-    ))
+    Ok(Json(blocking(move || engine.send_auto_item(&id)).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -323,9 +324,7 @@ pub async fn clear_counters(State(state): State<AppState>) -> ApiResult<Value> {
 
 pub async fn list_presets(State(state): State<AppState>) -> ApiResult<Vec<PresetCommand>> {
     let engine = state.engine.clone();
-    Ok(Json(
-        blocking(move || Ok(engine.config().presets)).await?,
-    ))
+    Ok(Json(blocking(move || Ok(engine.config().presets)).await?))
 }
 
 pub async fn create_preset(
@@ -333,9 +332,7 @@ pub async fn create_preset(
     Json(preset): Json<PresetCommand>,
 ) -> ApiResult<PresetCommand> {
     let engine = state.engine.clone();
-    Ok(Json(
-        blocking(move || engine.add_preset(preset)).await?,
-    ))
+    Ok(Json(blocking(move || engine.add_preset(preset)).await?))
 }
 
 pub async fn update_preset(
@@ -367,9 +364,7 @@ pub async fn send_preset(
     Path(id): Path<String>,
 ) -> ApiResult<LogFrame> {
     let engine = state.engine.clone();
-    Ok(Json(
-        blocking(move || engine.send_preset(&id)).await?,
-    ))
+    Ok(Json(blocking(move || engine.send_preset(&id)).await?))
 }
 
 /// 导出当前高亮规则为 filter.json（与外部串口日志工具的过滤文件格式互通）
@@ -459,9 +454,7 @@ pub async fn log_start(
 ) -> ApiResult<LogStatus> {
     let dir = body.and_then(|Json(b)| b.dir);
     let engine = state.engine.clone();
-    Ok(Json(
-        blocking(move || engine.start_logging(dir)).await?,
-    ))
+    Ok(Json(blocking(move || engine.start_logging(dir)).await?))
 }
 
 pub async fn log_stop(State(state): State<AppState>) -> ApiResult<LogStatus> {

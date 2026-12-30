@@ -21,7 +21,13 @@ impl FilterMatcher {
             .iter()
             .map(|s| s.trim())
             .filter(|s| !s.is_empty())
-            .map(|s| if cfg.case_sensitive { s.to_string() } else { s.to_lowercase() })
+            .map(|s| {
+                if cfg.case_sensitive {
+                    s.to_string()
+                } else {
+                    s.to_lowercase()
+                }
+            })
             .collect();
         let ascii_only = keywords.iter().all(|k| k.is_ascii());
 
@@ -178,7 +184,10 @@ mod tests {
         let text = "发生错误 timeout";
         let lower = text.to_lowercase();
         assert!(m.wants_lowercase(text));
-        assert_eq!(m.is_filtered_prepared(text, Some(&lower)), m.is_filtered(text));
+        assert_eq!(
+            m.is_filtered_prepared(text, Some(&lower)),
+            m.is_filtered(text)
+        );
         assert!(m.is_filtered_prepared("TIMEOUT", Some("timeout")));
         assert!(m.is_filtered("TIMEOUT"));
         assert!(!m.is_filtered_prepared("ERROR", Some("error")));

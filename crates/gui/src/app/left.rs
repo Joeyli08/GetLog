@@ -39,7 +39,9 @@ impl GetLogApp {
             return;
         }
         let screen_w = ctx.screen_rect().width();
-        self.left_width = self.left_width.clamp(LEFT_MIN_WIDTH, self.max_left_width(screen_w));
+        self.left_width = self
+            .left_width
+            .clamp(LEFT_MIN_WIDTH, self.max_left_width(screen_w));
         let side = egui::SidePanel::left("left_panel")
             .resizable(false)
             .exact_width(self.left_width)
@@ -225,19 +227,34 @@ impl GetLogApp {
                                 });
                         });
 
-                        // 打开/关闭串口
+                        // 打开/关闭串口（自动重连期间点击可停止重连）
                         ui.add_space(2.0);
                         let connected = self.status.connected;
+                        let reconnecting = self.status.reconnecting && !connected;
+                        let (btn_label, btn_bg, btn_fg) = if connected {
+                            ("关闭串口", theme::SURFACE_HIGH, theme::MUTED)
+                        } else if reconnecting {
+                            ("停止重连", theme::WARN_BG, theme::WARN_FG)
+                        } else {
+                            ("打开串口", theme::PRIMARY, Color32::WHITE)
+                        };
                         let btn = egui::Button::new(
-                            RichText::new(if connected { "关闭串口" } else { "打开串口" })
-                                .size(13.0)
-                                .strong()
-                                .color(if connected { theme::MUTED } else { Color32::WHITE }),
+                            RichText::new(btn_label).size(13.0).strong().color(btn_fg),
                         )
-                        .fill(if connected { theme::SURFACE_HIGH } else { theme::PRIMARY })
+                        .fill(btn_bg)
                         .min_size(egui::vec2(full_w, 32.0));
                         if ui.add(btn).clicked() {
                             self.connect_or_disconnect();
+                        }
+                        let mut auto_reconnect = self.config.port.auto_reconnect;
+                        if ui
+                            .checkbox(&mut auto_reconnect, RichText::new("断线自动重连").size(11.5))
+                            .on_hover_text("串口意外断开或设备拔出后，按退避间隔自动尝试重新连接")
+                            .changed()
+                        {
+                            let mut ps = self.config.port.clone();
+                            ps.auto_reconnect = auto_reconnect;
+                            self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
                         }
 
                         // 数据位 / 停止位 / 校验位 / 流控

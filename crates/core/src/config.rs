@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::autosend::AutoSendConfig;
 use crate::models::{
     DisplayMode, FilterMode, FrameMode, LineEnding, LogFormat, LogSplitMode, NewlineMode,
     PortSettings, SendFormat, TextEncoding, TimestampFormat,
 };
-use crate::autosend::AutoSendConfig;
 use crate::preset::PresetCommand;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +28,17 @@ pub struct DisplayConfig {
     pub filter_tx: bool,
     /// 内存保留的最大原始帧数
     pub max_history_frames: usize,
+    /// 打印内容框字号（Ctrl + 滚轮可缩放）
+    #[serde(default = "default_log_font_size")]
+    pub log_font_size: f32,
+}
+
+pub const MIN_LOG_FONT_SIZE: f32 = 8.0;
+pub const MAX_LOG_FONT_SIZE: f32 = 28.0;
+pub const DEFAULT_LOG_FONT_SIZE: f32 = 12.5;
+
+fn default_log_font_size() -> f32 {
+    DEFAULT_LOG_FONT_SIZE
 }
 
 impl Default for DisplayConfig {
@@ -44,6 +55,7 @@ impl Default for DisplayConfig {
             auto_scroll: true,
             filter_tx: false,
             max_history_frames: 20_000,
+            log_font_size: DEFAULT_LOG_FONT_SIZE,
         }
     }
 }
@@ -239,9 +251,9 @@ impl Default for AppConfig {
 /// 常见波特率列表（UI 下拉框可直接调用）
 pub fn standard_baud_rates() -> Vec<u32> {
     vec![
-        300, 600, 1200, 2400, 4800, 9600, 14_400, 19_200, 38_400, 57_600, 76_800, 115_200,
-        128_000, 230_400, 256_000, 460_800, 512_000, 921_600, 1_000_000, 1_500_000, 2_000_000,
-        3_000_000, 4_000_000,
+        300, 600, 1200, 2400, 4800, 9600, 14_400, 19_200, 38_400, 57_600, 76_800, 115_200, 128_000,
+        230_400, 256_000, 460_800, 512_000, 921_600, 1_000_000, 1_500_000, 2_000_000, 3_000_000,
+        4_000_000,
     ]
 }
 
@@ -389,6 +401,11 @@ impl AppConfig {
                         if cfg.display.hex_bytes_per_line == 0 {
                             cfg.display.hex_bytes_per_line = def.display.hex_bytes_per_line;
                         }
+                        if !(MIN_LOG_FONT_SIZE..=MAX_LOG_FONT_SIZE)
+                            .contains(&cfg.display.log_font_size)
+                        {
+                            cfg.display.log_font_size = DEFAULT_LOG_FONT_SIZE;
+                        }
                         if cfg.port.timeout_ms == 0 {
                             cfg.port.timeout_ms = def.port.timeout_ms;
                         }
@@ -430,9 +447,112 @@ impl AppConfig {
             std::fs::create_dir_all(parent)?;
         }
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(self).map_err(|e| crate::CoreError::Config(e.to_string()))?)?;
+        std::fs::write(
+            &tmp,
+            serde_json::to_string_pretty(self)
+                .map_err(|e| crate::CoreError::Config(e.to_string()))?,
+        )?;
         std::fs::rename(&tmp, path)?;
         Ok(())
+    }
+}
+
+/// 多窗口实例租约：每个 GUI 窗口独占一个槽位锁，并拥有独立配置文件，
+/// 避免多个窗口同时写同一份 config.json 与互相覆盖日志。
+pub struct InstanceLease {
+    pub slot: usize,
+    pub config_path: PathBuf,
+    _lock: std::fs::File,
+}
+
+impl std::fmt::Debug for InstanceLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InstanceLease")
+            .field("slot", &self.slot)
+            .field("config_path", &self.config_path)
+            .finish_non_exhaustive()
+    }
+}
+
+/// 为 GUI 窗口申请实例槽位：
+/// - 槽位 0 使用默认 `config/config.json`（保持单窗口行为完全不变）
+/// - 槽位 N>0 使用 `config/instances/N/config.json`，首次创建时复制默认配置，
+///   并给日志文件名模板插入 `_w{N+1}`，保证不同窗口的日志互不覆盖
+/// - `force_new=true` 时跳过槽位 0（用于菜单「新建窗口」）
+pub fn acquire_gui_instance(force_new: bool) -> InstanceLease {
+    acquire_gui_instance_in(&portable_config_dir(), force_new)
+}
+
+fn acquire_gui_instance_in(base_dir: &Path, force_new: bool) -> InstanceLease {
+    let instances_dir = base_dir.join("instances");
+    let _ = std::fs::create_dir_all(&instances_dir);
+    let base_config = base_dir.join("config.json");
+    let start = if force_new { 1 } else { 0 };
+    for slot in start..64 {
+        let lock_path = instances_dir.join(format!("slot-{}.lock", slot));
+        let Ok(file) = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+        else {
+            continue;
+        };
+        if file.try_lock().is_err() {
+            continue;
+        }
+        if slot == 0 {
+            return InstanceLease {
+                slot,
+                config_path: base_config,
+                _lock: file,
+            };
+        }
+        let dir = instances_dir.join(slot.to_string());
+        let path = dir.join("config.json");
+        if !path.exists() {
+            let _ = std::fs::create_dir_all(&dir);
+            let mut cfg = AppConfig::load_or_default(&base_config);
+            cfg.log.filename_pattern = instance_log_pattern(&cfg.log.filename_pattern, slot + 1);
+            let _ = cfg.save(&path);
+        }
+        return InstanceLease {
+            slot,
+            config_path: path,
+            _lock: file,
+        };
+    }
+    // 槽位耗尽时退回默认配置（仍可运行，日志由唯一文件名兜底）
+    let lock_path = instances_dir.join(format!("slot-fallback-{}.lock", std::process::id()));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap_or_else(|_| std::fs::File::create(&lock_path).unwrap());
+    let _ = file.try_lock();
+    InstanceLease {
+        slot: 0,
+        config_path: base_config,
+        _lock: file,
+    }
+}
+
+/// 给日志文件名模板插入窗口标识（放在 .log 后缀之前）
+pub fn instance_log_pattern(pattern: &str, window_no: usize) -> String {
+    let tag = format!("_w{}", window_no);
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return format!("%PORT_%Y-%m-%d_%H-%M-%S{}.log", tag);
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".log") && !trimmed.contains(&tag) {
+        let stem = &trimmed[..trimmed.len() - 4];
+        format!("{}{}.log", stem, tag)
+    } else if trimmed.contains(&tag) {
+        trimmed.to_string()
+    } else {
+        format!("{}{}", trimmed, tag)
     }
 }
 
@@ -466,7 +586,10 @@ mod tests {
         let mut old = AppConfig::default();
         old.log.include_tx = false;
         let mut value = serde_json::to_value(&old).unwrap();
-        value["log"].as_object_mut().unwrap().remove("save_filtered");
+        value["log"]
+            .as_object_mut()
+            .unwrap()
+            .remove("save_filtered");
         std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
 
         let loaded = AppConfig::load_or_default(&path);
@@ -489,6 +612,45 @@ mod tests {
             std::fs::read_to_string(&backup).unwrap(),
             "{ this is not valid json"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instance_log_pattern_adds_window_tag_once() {
+        assert_eq!(
+            instance_log_pattern("%PORT_%Y-%m-%d_%H-%M-%S.log", 2),
+            "%PORT_%Y-%m-%d_%H-%M-%S_w2.log"
+        );
+        assert_eq!(
+            instance_log_pattern("%PORT_%Y-%m-%d_%H-%M-%S_w2.log", 2),
+            "%PORT_%Y-%m-%d_%H-%M-%S_w2.log"
+        );
+        assert_eq!(
+            instance_log_pattern("", 3),
+            "%PORT_%Y-%m-%d_%H-%M-%S_w3.log"
+        );
+        assert_eq!(instance_log_pattern("log_%PORT", 4), "log_%PORT_w4");
+    }
+
+    #[test]
+    fn gui_instance_slots_use_isolated_config_and_log_names() {
+        let dir = unique_dir("instances");
+        let first = acquire_gui_instance_in(&dir, false);
+        assert_eq!(first.slot, 0);
+        assert_eq!(first.config_path, dir.join("config.json"));
+        let second = acquire_gui_instance_in(&dir, false);
+        assert_eq!(second.slot, 1, "第二个窗口应分配独立槽位");
+        assert_ne!(first.config_path, second.config_path);
+        assert_eq!(second.config_path, dir.join("instances/1/config.json"));
+        let cfg = AppConfig::load_or_default(&second.config_path);
+        assert!(
+            cfg.log.filename_pattern.contains("_w2"),
+            "独立窗口日志名应带窗口标识: {}",
+            cfg.log.filename_pattern
+        );
+        // 强制新建窗口跳过槽位 0
+        let forced = acquire_gui_instance_in(&dir, true);
+        assert!(forced.slot >= 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

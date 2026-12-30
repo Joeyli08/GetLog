@@ -138,9 +138,7 @@ impl LogWriter {
 
         // 批量刷新：累计 4KB 或距上次刷新超过 100ms 才真正落盘，
         // 避免高频串口数据下每帧一次系统调用阻塞接收线程。
-        if self.unflushed_bytes >= 4096
-            || self.last_flush.elapsed() >= Duration::from_millis(100)
-        {
+        if self.unflushed_bytes >= 4096 || self.last_flush.elapsed() >= Duration::from_millis(100) {
             self.flush()?;
         }
         if self.should_split(now) {
@@ -278,7 +276,13 @@ fn log_file_name(expanded: &str) -> String {
 fn expand_pattern(pattern: &str, now: &DateTime<Local>, port_name: &str) -> String {
     let safe_port = port_name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect::<String>();
     pattern
         .replace("%Y", &now.format("%Y").to_string())
@@ -418,16 +422,31 @@ mod tests {
 
     #[test]
     fn split_lines_handles_crlf_and_lf() {
-        assert_eq!(split_lines_preserving_ending("a\r\nb\nc"), vec!["a\r\n", "b\n", "c"]);
+        assert_eq!(
+            split_lines_preserving_ending("a\r\nb\nc"),
+            vec!["a\r\n", "b\n", "c"]
+        );
         assert_eq!(split_lines_preserving_ending("x\ry"), vec!["x\r", "y"]);
     }
 
     #[test]
     fn log_name_always_ends_with_dot_log() {
-        assert_eq!(log_file_name("GetLog_20261230_080138_ttyA"), "GetLog_20261230_080138_ttyA.log");
-        assert_eq!(log_file_name("GetLog_20261230_080138_ttyA.log"), "GetLog_20261230_080138_ttyA.log");
-        assert_eq!(log_file_name("GetLog_20261230_080138_ttyA.txt"), "GetLog_20261230_080138_ttyA.log");
-        assert_eq!(log_file_name("GetLog_20261230_080138_ttyA.LOG"), "GetLog_20261230_080138_ttyA.log");
+        assert_eq!(
+            log_file_name("GetLog_20261230_080138_ttyA"),
+            "GetLog_20261230_080138_ttyA.log"
+        );
+        assert_eq!(
+            log_file_name("GetLog_20261230_080138_ttyA.log"),
+            "GetLog_20261230_080138_ttyA.log"
+        );
+        assert_eq!(
+            log_file_name("GetLog_20261230_080138_ttyA.txt"),
+            "GetLog_20261230_080138_ttyA.log"
+        );
+        assert_eq!(
+            log_file_name("GetLog_20261230_080138_ttyA.LOG"),
+            "GetLog_20261230_080138_ttyA.log"
+        );
         assert_eq!(log_file_name("  "), "GetLog.log");
     }
 
@@ -465,23 +484,45 @@ mod tests {
         };
         let mut writer = LogWriter::open(&cfg, "COM7").expect("open");
         let base = writer.path().to_path_buf();
-        assert!(base.file_name().unwrap().to_string_lossy().ends_with(".log"));
+        assert!(base
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with(".log"));
         assert!(!base.to_string_lossy().contains("(1)"));
 
         let chunk = vec![b'x'; 700 * 1024];
-        writer.write_frame(&test_frame(&chunk), Local::now()).expect("write 1");
+        writer
+            .write_frame(&test_frame(&chunk), Local::now())
+            .expect("write 1");
         assert_eq!(writer.path(), base.as_path(), "未到 1MB 不应分包");
-        writer.write_frame(&test_frame(&chunk), Local::now()).expect("write 2");
+        writer
+            .write_frame(&test_frame(&chunk), Local::now())
+            .expect("write 2");
         let second = writer.path().to_path_buf();
         let expected_first = format!("{}(1).log", base.file_stem().unwrap().to_string_lossy());
-        assert_eq!(second.file_name().unwrap().to_string_lossy(), expected_first);
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            expected_first
+        );
 
-        writer.write_frame(&test_frame(&chunk), Local::now()).expect("write 3");
-        assert_eq!(writer.path(), second.as_path(), "分包后 700KB 未到 1MB 不应再次分包");
-        writer.write_frame(&test_frame(&chunk), Local::now()).expect("write 4");
+        writer
+            .write_frame(&test_frame(&chunk), Local::now())
+            .expect("write 3");
+        assert_eq!(
+            writer.path(),
+            second.as_path(),
+            "分包后 700KB 未到 1MB 不应再次分包"
+        );
+        writer
+            .write_frame(&test_frame(&chunk), Local::now())
+            .expect("write 4");
         let third = writer.path().to_path_buf();
         let expected_second = format!("{}(2).log", base.file_stem().unwrap().to_string_lossy());
-        assert_eq!(third.file_name().unwrap().to_string_lossy(), expected_second);
+        assert_eq!(
+            third.file_name().unwrap().to_string_lossy(),
+            expected_second
+        );
         assert!(base.exists() && second.exists() && third.exists());
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
@@ -507,13 +548,25 @@ mod tests {
 
         writer.write_frame(&frame, now).expect("write 1");
         assert_eq!(writer.path(), base.as_path());
-        writer.write_frame(&frame, now + chrono::Duration::seconds(30)).expect("write 2");
+        writer
+            .write_frame(&frame, now + chrono::Duration::seconds(30))
+            .expect("write 2");
         assert_eq!(writer.path(), base.as_path(), "30 秒未到 1 分钟不应分包");
-        writer.write_frame(&frame, now + chrono::Duration::minutes(2)).expect("write 3");
+        writer
+            .write_frame(&frame, now + chrono::Duration::minutes(2))
+            .expect("write 3");
         let second = writer.path().to_path_buf();
-        assert_eq!(second.file_name().unwrap().to_string_lossy(), "COM7_time(1).log");
-        writer.write_frame(&frame, now + chrono::Duration::minutes(3)).expect("write 4");
-        assert_eq!(writer.path().file_name().unwrap().to_string_lossy(), "COM7_time(2).log");
+        assert_eq!(
+            second.file_name().unwrap().to_string_lossy(),
+            "COM7_time(1).log"
+        );
+        writer
+            .write_frame(&frame, now + chrono::Duration::minutes(3))
+            .expect("write 4");
+        assert_eq!(
+            writer.path().file_name().unwrap().to_string_lossy(),
+            "COM7_time(2).log"
+        );
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -623,7 +676,9 @@ mod tests {
         let base = writer.path().to_path_buf();
         let chunk = vec![b'x'; 700 * 1024];
         for _ in 0..4 {
-            writer.write_frame(&test_frame(&chunk), Local::now()).expect("write");
+            writer
+                .write_frame(&test_frame(&chunk), Local::now())
+                .expect("write");
         }
         assert_eq!(writer.path(), base.as_path());
         assert!(!dir.join("COM7_unsplit(1).log").exists());

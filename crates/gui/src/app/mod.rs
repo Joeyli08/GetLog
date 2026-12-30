@@ -14,13 +14,13 @@ use std::time::{Duration, Instant};
 
 use chrono::Local;
 use egui::{Align, Color32, Layout, RichText, Stroke};
+use getlog_core::autosend::{AutoSendItem, AutoSendStatus};
+use getlog_core::config::HighlightRule;
 use getlog_core::config::{AppConfig, ConfigPatch};
 use getlog_core::engine::SerialEngine;
 use getlog_core::models::{
     ConnectionStatus, Direction, EngineEvent, LogFrame, LogSplitMode, LogStatus, PortInfo,
 };
-use getlog_core::autosend::{AutoSendItem, AutoSendStatus};
-use getlog_core::config::HighlightRule;
 use getlog_core::preset::PresetCommand;
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -119,6 +119,8 @@ pub struct StatsCache {
 /// 连接状态药丸文案与布局缓存：连接状态未变化时复用标题文本布局
 pub struct PillCache {
     connected: bool,
+    reconnecting: bool,
+    reconnect_attempt: u32,
     port: Option<String>,
     settings: Option<getlog_core::models::PortSettings>,
     title_galley: Arc<egui::Galley>,
@@ -203,6 +205,20 @@ pub struct GetLogApp {
 
     pub send_text: String,
     pub clear_before_send: bool,
+    /// 最近发送历史（最新在前，最多 20 条）
+    pub send_history: Vec<String>,
+    /// 方向键浏览发送历史时的当前位置（None 表示未在浏览）
+    pub history_cursor: Option<usize>,
+    /// 开始浏览历史前的输入草稿，按 ↓ 回到最新时可恢复
+    pub history_draft: String,
+    /// 日志区是否因用户向上滚动而暂停追加新内容
+    pub log_paused: bool,
+    /// 暂停期间暂存的新帧，滑到底部后合并显示
+    pub deferred_frames: VecDeque<Arc<LogFrame>>,
+    /// 固定指令分组筛选（空字符串 = 全部）
+    pub preset_group_filter: String,
+    /// 是否有固定指令快捷键输入框正在编辑（避免输入快捷键时误触发）
+    pub shortcut_editing: bool,
     pub selected_port: String,
     /// 波特率输入框草稿（支持直接输入任意 300~4000000 数值）
     pub baud_text: String,
@@ -302,6 +318,8 @@ pub struct PresetAddDraft {
     pub content: String,
     pub format: getlog_core::models::SendFormat,
     pub delay_ms: u64,
+    pub group: String,
+    pub shortcut: String,
 }
 
 impl Default for PresetAddDraft {
@@ -311,6 +329,8 @@ impl Default for PresetAddDraft {
             content: String::new(),
             format: getlog_core::models::SendFormat::Text,
             delay_ms: 0,
+            group: String::new(),
+            shortcut: String::new(),
         }
     }
 }
@@ -350,7 +370,11 @@ impl FilterDraft {
         Self {
             name: r.name.clone(),
             keyword: r.keyword.clone(),
-            color: if r.color.trim().is_empty() { "#000000".into() } else { r.color.clone() },
+            color: if r.color.trim().is_empty() {
+                "#000000".into()
+            } else {
+                r.color.clone()
+            },
             background: r.background.clone(),
             regex: r.regex,
             case_sensitive: r.case_sensitive,
@@ -468,11 +492,17 @@ impl GetLogApp {
         let auto_status = engine.auto_send_status();
         let selected_port = config.port.name.clone();
         let settings = SettingsDraft::from_config(&config);
-        let auto_draft = config.auto_send.items.iter().map(escaped_auto_item).collect();
+        let auto_draft = config
+            .auto_send
+            .items
+            .iter()
+            .map(escaped_auto_item)
+            .collect();
         let filter_draft = config.highlights.clone();
         let preset_draft = config.presets.iter().map(escaped_preset).collect();
         let rx = engine.subscribe();
         let baud_text = config.port.baud_rate.to_string();
+        let send_history: Vec<String> = config.send_history.iter().take(20).cloned().collect();
         let (bg_tx, bg_rx) = mpsc::channel();
 
         let app = Self {
@@ -511,6 +541,13 @@ impl GetLogApp {
             acc_filter: true,
             send_text: String::new(),
             clear_before_send: false,
+            send_history,
+            history_cursor: None,
+            history_draft: String::new(),
+            log_paused: false,
+            deferred_frames: VecDeque::new(),
+            preset_group_filter: String::new(),
+            shortcut_editing: false,
             selected_port,
             baud_text,
             auto_draft,
@@ -544,13 +581,21 @@ impl GetLogApp {
 
     /// 左栏允许的最大宽度：给右栏与中栏（至少「当前会话」四字）留出空间
     pub(crate) fn max_left_width(&self, screen_w: f32) -> f32 {
-        let right = if self.right_collapsed || !self.show_right_panel { 0.0 } else { self.right_width };
+        let right = if self.right_collapsed || !self.show_right_panel {
+            0.0
+        } else {
+            self.right_width
+        };
         (screen_w - right - MIN_CENTER_WIDTH).max(LEFT_MIN_WIDTH)
     }
 
     /// 右栏允许的最大宽度：给左栏与中栏（至少「当前会话」四字）留出空间
     pub(crate) fn max_right_width(&self, screen_w: f32) -> f32 {
-        let left = if self.left_collapsed || !self.show_left_panel { 0.0 } else { self.left_width };
+        let left = if self.left_collapsed || !self.show_left_panel {
+            0.0
+        } else {
+            self.left_width
+        };
         (screen_w - left - MIN_CENTER_WIDTH).max(RIGHT_MIN_WIDTH)
     }
 
@@ -593,6 +638,16 @@ impl GetLogApp {
         }
         let reload = render_relevant_changed(&self.config, &cfg);
         self.settings = SettingsDraft::from_config(&cfg);
+        if self.send_history
+            != cfg
+                .send_history
+                .iter()
+                .take(20)
+                .cloned()
+                .collect::<Vec<_>>()
+        {
+            self.send_history = cfg.send_history.iter().take(20).cloned().collect();
+        }
         self.config = cfg;
         self.sync_drafts();
         if reload {
@@ -603,7 +658,13 @@ impl GetLogApp {
     /// 外部变化后同步草稿（保留正在编辑且尚未保存的草稿）
     pub fn sync_drafts(&mut self) {
         if self.auto_dirty_at.is_none() {
-            self.auto_draft = self.config.auto_send.items.iter().map(escaped_auto_item).collect();
+            self.auto_draft = self
+                .config
+                .auto_send
+                .items
+                .iter()
+                .map(escaped_auto_item)
+                .collect();
         }
         if self.filter_dirty_at.is_none() {
             self.filter_draft = self.config.highlights.clone();
@@ -680,6 +741,14 @@ impl GetLogApp {
             self.reload_buffer.push_back(f);
             return;
         }
+        if self.log_paused {
+            // 用户向上滚动查看历史时暂停追加，新帧先缓存，滑到底部后一次性合并
+            while self.deferred_frames.len() >= MAX_FRAMES * 4 {
+                self.deferred_frames.pop_front();
+            }
+            self.deferred_frames.push_back(f);
+            return;
+        }
         while self.frames.len() >= MAX_FRAMES {
             self.frames.pop_front();
         }
@@ -690,6 +759,71 @@ impl GetLogApp {
             self.ana_frames.push_back(f.clone());
         }
         self.frames.push_back(f);
+    }
+
+    /// 将暂停期间缓存的新帧合并到当前会话与日志分析
+    pub(crate) fn merge_deferred(&mut self) {
+        if self.deferred_frames.is_empty() {
+            return;
+        }
+        let buffered = std::mem::take(&mut self.deferred_frames);
+        for f in buffered {
+            while self.frames.len() >= MAX_FRAMES {
+                self.frames.pop_front();
+            }
+            if is_ana(&f) {
+                while self.ana_frames.len() >= MAX_FRAMES {
+                    self.ana_frames.pop_front();
+                }
+                self.ana_frames.push_back(f.clone());
+            }
+            self.frames.push_back(f);
+        }
+    }
+
+    pub(crate) fn record_local_history(&mut self, data: &str) {
+        if data.trim().is_empty() {
+            return;
+        }
+        self.send_history.retain(|x| x != data);
+        self.send_history.insert(0, data.to_string());
+        self.send_history.truncate(20);
+        self.history_cursor = None;
+        self.history_draft.clear();
+    }
+
+    /// ↑ / ↓ 浏览最近发送历史：up=true 更早，up=false 更新
+    pub(crate) fn history_step(&mut self, up: bool) {
+        let len = self.send_history.len().min(20);
+        if len == 0 {
+            return;
+        }
+        if up {
+            match self.history_cursor {
+                None => {
+                    self.history_draft = self.send_text.clone();
+                    self.history_cursor = Some(0);
+                    self.send_text = self.send_history[0].clone();
+                }
+                Some(i) if i + 1 < len => {
+                    self.history_cursor = Some(i + 1);
+                    self.send_text = self.send_history[i + 1].clone();
+                }
+                _ => {}
+            }
+        } else {
+            match self.history_cursor {
+                Some(0) | None => {
+                    self.history_cursor = None;
+                    self.send_text = std::mem::take(&mut self.history_draft);
+                }
+                Some(i) => {
+                    let next = i - 1;
+                    self.history_cursor = Some(next);
+                    self.send_text = self.send_history[next].clone();
+                }
+            }
+        }
     }
 
     fn poll_bg(&mut self) {
@@ -763,7 +897,8 @@ impl GetLogApp {
                     EngineEvent::PresetsChanged { presets } => {
                         self.config.presets = presets;
                         if self.preset_dirty_at.is_none() {
-                            self.preset_draft = self.config.presets.iter().map(escaped_preset).collect();
+                            self.preset_draft =
+                                self.config.presets.iter().map(escaped_preset).collect();
                         }
                     }
                     EngineEvent::ConfigChanged { config } => {
@@ -898,11 +1033,16 @@ impl GetLogApp {
     }
 
     pub fn connect_or_disconnect(&mut self) {
-        if self.status.connected {
+        if self.status.connected || self.status.reconnecting {
+            let was_reconnecting = self.status.reconnecting;
             match self.engine.disconnect() {
                 Ok(st) => {
                     self.status = st;
-                    self.toast("已断开连接");
+                    self.toast(if was_reconnecting {
+                        "已取消自动重连"
+                    } else {
+                        "已断开连接"
+                    });
                 }
                 Err(e) => self.toast(format!("断开失败：{}", e)),
             }
@@ -938,15 +1078,80 @@ impl GetLogApp {
             self.engine.clear_frames();
             self.frames.clear();
             self.ana_frames.clear();
+            self.deferred_frames.clear();
+            self.log_paused = false;
         }
         let req = getlog_core::models::SendRequest {
             data,
             format: Some(self.config.send.format),
             line_ending: Some(self.config.send.line_ending),
         };
+        let sent_text = self.send_text.clone();
         match self.engine.send(req) {
-            Ok(_) => self.send_text.clear(),
+            Ok(_) => {
+                self.record_local_history(&sent_text);
+                self.send_text.clear();
+            }
             Err(e) => self.toast(format!("发送失败：{}", e)),
+        }
+    }
+
+    /// 发送固定指令（带延时则后台发送，避免卡住界面）
+    pub(crate) fn send_preset_by_id(&mut self, id: String) {
+        let delay = self
+            .preset_draft
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.delay_ms)
+            .unwrap_or(0);
+        if delay > 0 {
+            self.toast(format!("{} ms 后发送固定指令…", delay));
+        }
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        let repaint = self.repaint_handle();
+        let spawned = thread::Builder::new()
+            .name("getlog-preset-send".into())
+            .spawn(move || {
+                if let Err(e) = engine.send_preset(&id) {
+                    let _ = tx.send(BgMsg::Toast(format!("发送失败：{}", e)));
+                }
+                if let Some(c) = repaint {
+                    c.request_repaint();
+                }
+            });
+        if let Err(e) = spawned {
+            self.toast(format!("发送失败：{}", e));
+        }
+    }
+
+    fn handle_preset_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.shortcut_editing
+            || self.show_settings
+            || self.show_about
+            || self.show_preset_add
+            || self.show_auto_add
+            || self.filter_edit.is_some()
+            || self.show_rename
+            || self.import_dialog.is_some()
+        {
+            return;
+        }
+        let mut matched: Option<String> = None;
+        for p in &self.preset_draft {
+            if !p.enabled {
+                continue;
+            }
+            let Some(spec) = p.shortcut.as_deref() else {
+                continue;
+            };
+            if shortcut_pressed(ctx, spec) {
+                matched = Some(p.id.clone());
+                break;
+            }
+        }
+        if let Some(id) = matched {
+            self.send_preset_by_id(id);
         }
     }
 
@@ -963,12 +1168,20 @@ impl GetLogApp {
             }))
             .show(ctx, |ui| {
                 theme::panel_frame()
-                    .inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 })
+                    .inner_margin(egui::Margin {
+                        left: 12,
+                        right: 12,
+                        top: 6,
+                        bottom: 6,
+                    })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             if let Some(tex) = &self.logo {
-                                ui.add(egui::Image::new((tex.id(), egui::vec2(26.0, 26.0))).corner_radius(7));
+                                ui.add(
+                                    egui::Image::new((tex.id(), egui::vec2(26.0, 26.0)))
+                                        .corner_radius(7),
+                                );
                             }
                             ui.add_space(4.0);
 
@@ -1005,35 +1218,80 @@ impl GetLogApp {
                                     action = Some(TopAction::ExportSendList);
                                 }
                                 ui.separator();
+                                if ui.button("新建窗口（独立配置与日志）").clicked() {
+                                    action = Some(TopAction::NewWindow);
+                                }
                                 if ui.button("清屏").clicked() {
                                     action = Some(TopAction::Clear);
                                 }
                             });
-                            if toolbar_btn(ui, "设置", "编码、时间戳、日志路径、显示过滤").clicked() {
+                            if toolbar_btn(ui, "设置", "编码、时间戳、日志路径、显示过滤").clicked()
+                            {
                                 self.settings = SettingsDraft::from_config(&self.config);
                                 self.show_settings = true;
                             }
                             ui.add_space(10.0);
-                            if toolbar_toggle(ui, "串口", !self.left_collapsed, "显示 / 隐藏「串口参数」栏").clicked() {
+                            if toolbar_toggle(
+                                ui,
+                                "串口",
+                                !self.left_collapsed,
+                                "显示 / 隐藏「串口参数」栏",
+                            )
+                            .clicked()
+                            {
                                 self.left_collapsed = !self.left_collapsed;
                             }
-                            if toolbar_toggle(ui, "分析", !self.ana_collapsed, "显示 / 隐藏「日志分析」框").clicked() {
+                            if toolbar_toggle(
+                                ui,
+                                "分析",
+                                !self.ana_collapsed,
+                                "显示 / 隐藏「日志分析」框",
+                            )
+                            .clicked()
+                            {
                                 self.ana_collapsed = !self.ana_collapsed;
                             }
-                            if toolbar_toggle(ui, "收发", !self.right_collapsed, "显示 / 隐藏「发送接收」栏").clicked() {
+                            if toolbar_toggle(
+                                ui,
+                                "收发",
+                                !self.right_collapsed,
+                                "显示 / 隐藏「发送接收」栏",
+                            )
+                            .clicked()
+                            {
                                 self.right_collapsed = !self.right_collapsed;
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let recording = self.record.is_some();
-                                let rec_text = if recording { "■ 结束录制" } else { "● 录制" };
+                                let rec_text = if recording {
+                                    "■ 结束录制"
+                                } else {
+                                    "● 录制"
+                                };
                                 let rec_btn = egui::Button::new(
-                                    RichText::new(rec_text).size(12.5).strong().color(if recording { theme::ERROR_FG } else { theme::WARN_FG }),
+                                    RichText::new(rec_text).size(12.5).strong().color(
+                                        if recording {
+                                            theme::ERROR_FG
+                                        } else {
+                                            theme::WARN_FG
+                                        },
+                                    ),
                                 )
-                                .fill(if recording { theme::ERROR_BG } else { theme::WARN_BG })
+                                .fill(if recording {
+                                    theme::ERROR_BG
+                                } else {
+                                    theme::WARN_BG
+                                })
                                 .corner_radius(8)
                                 .min_size(egui::vec2(82.0, 26.0));
-                                if ui.add(rec_btn).on_hover_text("录制会另外保存一个新文件，结束后可重命名并选择保存文件夹").clicked() {
+                                if ui
+                                    .add(rec_btn)
+                                    .on_hover_text(
+                                        "录制会另外保存一个新文件，结束后可重命名并选择保存文件夹",
+                                    )
+                                    .clicked()
+                                {
                                     if recording {
                                         self.finish_recording_dialog();
                                     } else {
@@ -1046,10 +1304,12 @@ impl GetLogApp {
                                         }
                                     }
                                 }
-                                if toolbar_btn(ui, "导出", "导出当前会话日志文本").clicked() {
+                                if toolbar_btn(ui, "导出", "导出当前会话日志文本").clicked()
+                                {
                                     action = Some(TopAction::ExportLog);
                                 }
-                                if toolbar_btn(ui, "清屏", "清空当前会话与日志分析").clicked() {
+                                if toolbar_btn(ui, "清屏", "清空当前会话与日志分析").clicked()
+                                {
                                     action = Some(TopAction::Clear);
                                 }
                             });
@@ -1065,9 +1325,12 @@ impl GetLogApp {
     /// 连接状态药丸（显示在「当前会话」标题右侧，点击可连接 / 断开）
     pub fn connection_pill(&mut self, ui: &mut egui::Ui) {
         let connected = self.status.connected;
+        let reconnecting = self.status.reconnecting && !connected;
         let need_refresh = match &self.pill_cache {
             Some(c) => {
                 c.connected != connected
+                    || c.reconnecting != reconnecting
+                    || c.reconnect_attempt != self.status.reconnect_attempt
                     || c.port != self.status.port
                     || c.settings != self.status.settings
             }
@@ -1076,6 +1339,12 @@ impl GetLogApp {
         if need_refresh {
             let title = if connected {
                 format!("已连接 {}", self.status.port.clone().unwrap_or_default())
+            } else if reconnecting {
+                if self.status.reconnect_attempt == 0 {
+                    "正在自动重连…".to_string()
+                } else {
+                    format!("重连中… 第 {} 次", self.status.reconnect_attempt)
+                }
             } else {
                 "未连接".to_string()
             };
@@ -1084,22 +1353,26 @@ impl GetLogApp {
                     Some(s) => s.summary(),
                     None => title.clone(),
                 }
+            } else if reconnecting {
+                "串口已断开，正在自动重连；点击可停止重连".to_string()
             } else {
                 "点击连接串口（或按左侧「打开串口」）".to_string()
             };
             let text_color = if connected {
                 theme::PRIMARY_DARK
+            } else if reconnecting {
+                theme::WARN_FG
             } else {
                 theme::MUTED
             };
-            let galley = ui.painter().layout_no_wrap(
-                title,
-                egui::FontId::proportional(11.5),
-                text_color,
-            );
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(title, egui::FontId::proportional(11.5), text_color);
             let title_w = galley.size().x;
             self.pill_cache = Some(PillCache {
                 connected,
+                reconnecting,
+                reconnect_attempt: self.status.reconnect_attempt,
                 port: self.status.port.clone(),
                 settings: self.status.settings.clone(),
                 title_galley: galley,
@@ -1109,36 +1382,56 @@ impl GetLogApp {
         }
         let clicked = {
             let cache = self.pill_cache.as_ref().unwrap();
-            let pill_bg = if connected { theme::PRIMARY_SOFT } else { theme::SURFACE_HIGH };
-            let text_color = if connected { theme::PRIMARY_DARK } else { theme::MUTED };
+            let pill_bg = if connected {
+                theme::PRIMARY_SOFT
+            } else if reconnecting {
+                theme::WARN_BG
+            } else {
+                theme::SURFACE_HIGH
+            };
+            let text_color = if connected {
+                theme::PRIMARY_DARK
+            } else if reconnecting {
+                theme::WARN_FG
+            } else {
+                theme::MUTED
+            };
             let dot_w = 8.0;
             let gap = 5.0;
             let pad = 9.0;
             let pill_w = pad + dot_w + gap + cache.title_w + pad;
-            let (cell, _) = ui.allocate_exact_size(
-                egui::vec2(pill_w, HEADER_ROW_H),
-                egui::Sense::hover(),
-            );
-            let rect = egui::Rect::from_center_size(
-                cell.center(),
-                egui::vec2(pill_w, HEADER_BOX_H),
-            );
+            let (cell, _) =
+                ui.allocate_exact_size(egui::vec2(pill_w, HEADER_ROW_H), egui::Sense::hover());
+            let rect =
+                egui::Rect::from_center_size(cell.center(), egui::vec2(pill_w, HEADER_BOX_H));
             let painter = ui.painter();
             painter.rect_filled(rect, 9.0, pill_bg);
             painter.rect_stroke(
                 rect,
                 9.0,
-                Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)),
+                Stroke::new(
+                    1.0_f32,
+                    Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80),
+                ),
                 egui::StrokeKind::Inside,
             );
             let cy = rect.center().y;
             painter.circle_filled(
                 egui::pos2(rect.left() + pad + dot_w / 2.0, cy),
                 4.0,
-                if connected { theme::PRIMARY } else { theme::OUTLINE },
+                if connected {
+                    theme::PRIMARY
+                } else if reconnecting {
+                    theme::WARN_FG
+                } else {
+                    theme::OUTLINE
+                },
             );
             painter.galley(
-                egui::pos2(rect.left() + pad + dot_w + gap, cy - cache.title_galley.size().y / 2.0),
+                egui::pos2(
+                    rect.left() + pad + dot_w + gap,
+                    cy - cache.title_galley.size().y / 2.0,
+                ),
                 cache.title_galley.clone(),
                 text_color,
             );
@@ -1183,8 +1476,28 @@ impl GetLogApp {
                 self.engine.clear_frames();
                 self.frames.clear();
                 self.ana_frames.clear();
+                self.deferred_frames.clear();
+                self.log_paused = false;
                 self.toast("已清屏");
             }
+            TopAction::NewWindow => self.spawn_new_window(),
+        }
+    }
+
+    fn spawn_new_window(&mut self) {
+        let exe = match std::env::current_exe() {
+            Ok(p) => p,
+            Err(e) => {
+                self.toast(format!("无法定位程序路径：{}", e));
+                return;
+            }
+        };
+        match std::process::Command::new(exe)
+            .arg("--new-instance")
+            .spawn()
+        {
+            Ok(_) => self.toast("已打开新窗口（独立配置与日志）"),
+            Err(e) => self.toast(format!("打开新窗口失败：{}", e)),
         }
     }
 
@@ -1248,7 +1561,11 @@ impl GetLogApp {
     }
 
     /// 将粘贴或读取到的 JSON 文本按类型导入，成功返回提示文案，失败返回错误
-    pub(crate) fn apply_import_text(&mut self, kind: ImportKind, text: &str) -> Result<String, String> {
+    pub(crate) fn apply_import_text(
+        &mut self,
+        kind: ImportKind,
+        text: &str,
+    ) -> Result<String, String> {
         let text = text.trim();
         if text.is_empty() {
             return Err("内容为空，请粘贴 JSON 文本或选择文件".into());
@@ -1280,7 +1597,10 @@ impl GetLogApp {
                 let rules = getlog_core::rulefile::parse_filter_file(text)
                     .map_err(|e| format!("导入失败：{}", e))?;
                 let count = rules.len();
-                if self.apply_patch(ConfigPatch { highlights: Some(rules), ..Default::default() }) {
+                if self.apply_patch(ConfigPatch {
+                    highlights: Some(rules),
+                    ..Default::default()
+                }) {
                     Ok(format!("已导入 {} 条过滤条件", count))
                 } else {
                     Err("应用过滤规则失败".into())
@@ -1298,23 +1618,30 @@ impl GetLogApp {
                     .iter()
                     .map(|x| escaped_auto_item(&x.item))
                     .collect();
-                self.config.auto_send.items =
-                    self.auto_status.items.iter().map(|x| x.item.clone()).collect();
+                self.config.auto_send.items = self
+                    .auto_status
+                    .items
+                    .iter()
+                    .map(|x| x.item.clone())
+                    .collect();
                 self.auto_dirty_at = None;
                 Ok(format!("已导入 {} 条自动发送指令", count))
             }
             ImportKind::Preset => {
-                let parsed = match serde_json::from_str::<Vec<getlog_core::preset::PresetCommand>>(text) {
-                    Ok(list) => Ok(list),
-                    Err(_) => match serde_json::from_str::<serde_json::Value>(text) {
-                        Ok(v) => match v.get("presets") {
-                            Some(arr) => serde_json::from_value::<Vec<getlog_core::preset::PresetCommand>>(arr.clone())
+                let parsed =
+                    match serde_json::from_str::<Vec<getlog_core::preset::PresetCommand>>(text) {
+                        Ok(list) => Ok(list),
+                        Err(_) => match serde_json::from_str::<serde_json::Value>(text) {
+                            Ok(v) => match v.get("presets") {
+                                Some(arr) => serde_json::from_value::<
+                                    Vec<getlog_core::preset::PresetCommand>,
+                                >(arr.clone())
                                 .map_err(|e| e.to_string()),
-                            None => Err("JSON 中缺少 presets 数组".to_string()),
+                                None => Err("JSON 中缺少 presets 数组".to_string()),
+                            },
+                            Err(e) => Err(e.to_string()),
                         },
-                        Err(e) => Err(e.to_string()),
-                    },
-                };
+                    };
                 let list = parsed.map_err(|e| format!("固定指令格式无效：{}", e))?;
                 let count = list.len();
                 self.preset_draft = list
@@ -1447,6 +1774,7 @@ enum TopAction {
     ImportSendList,
     ExportSendList,
     Clear,
+    NewWindow,
 }
 
 /// 把字节数格式化为「数值 + 单位」两段，超过 1024 自动进位到 KB / MB / GB
@@ -1479,27 +1807,28 @@ pub fn stat_card(ui: &mut egui::Ui, card: &CachedStatCard) {
     let gap_lv = if card.label.is_some() { 5.0 } else { 0.0 };
     let gap_vu = if card.unit.is_some() { 2.0 } else { 0.0 };
     let card_w = card.width() + 16.0;
-    let (cell, _) = ui.allocate_exact_size(
-        egui::vec2(card_w, HEADER_ROW_H),
-        egui::Sense::hover(),
-    );
-    let rect = egui::Rect::from_center_size(
-        cell.center(),
-        egui::vec2(card_w, HEADER_BOX_H),
-    );
+    let (cell, _) = ui.allocate_exact_size(egui::vec2(card_w, HEADER_ROW_H), egui::Sense::hover());
+    let rect = egui::Rect::from_center_size(cell.center(), egui::vec2(card_w, HEADER_BOX_H));
     let painter = ui.painter();
     painter.rect_filled(rect, 9.0, theme::SURFACE_HIGH);
     painter.rect_stroke(
         rect,
         9.0,
-        Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)),
+        Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80),
+        ),
         egui::StrokeKind::Inside,
     );
     let cy = rect.center().y;
     let mut x = rect.left() + 8.0;
     if let Some(g) = &card.label {
         let w = g.size().x;
-        painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g.clone(), theme::MUTED);
+        painter.galley(
+            egui::pos2(x, cy - g.size().y / 2.0),
+            g.clone(),
+            theme::MUTED,
+        );
         x += w + gap_lv;
     }
     let vw = card.value.size().x;
@@ -1510,18 +1839,17 @@ pub fn stat_card(ui: &mut egui::Ui, card: &CachedStatCard) {
     );
     x += vw + gap_vu;
     if let Some(g) = &card.unit {
-        painter.galley(
-            egui::pos2(x, cy - g.size().y / 2.0),
-            g.clone(),
-            card.color,
-        );
+        painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g.clone(), card.color);
     }
 }
 
 fn toolbar_button(label: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(label).size(12.5).strong())
         .fill(theme::SURFACE_HIGH)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x90)))
+        .stroke(Stroke::new(
+            1.0_f32,
+            Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x90),
+        ))
         .corner_radius(8)
         .min_size(egui::vec2(54.0, 26.0))
 }
@@ -1531,16 +1859,23 @@ fn toolbar_btn(ui: &mut egui::Ui, label: &str, hover: &str) -> egui::Response {
 }
 
 fn toolbar_toggle(ui: &mut egui::Ui, label: &str, active: bool, hover: &str) -> egui::Response {
-    let btn = egui::Button::new(
-        RichText::new(label)
-            .size(12.5)
-            .strong()
-            .color(if active { theme::PRIMARY_DARK } else { theme::OUTLINE }),
-    )
-    .fill(if active { theme::PRIMARY_SOFT } else { Color32::TRANSPARENT })
+    let btn = egui::Button::new(RichText::new(label).size(12.5).strong().color(if active {
+        theme::PRIMARY_DARK
+    } else {
+        theme::OUTLINE
+    }))
+    .fill(if active {
+        theme::PRIMARY_SOFT
+    } else {
+        Color32::TRANSPARENT
+    })
     .stroke(Stroke::new(
         1.0_f32,
-        if active { theme::LINE } else { Color32::TRANSPARENT },
+        if active {
+            theme::LINE
+        } else {
+            Color32::TRANSPARENT
+        },
     ))
     .corner_radius(8)
     .min_size(egui::vec2(54.0, 26.0));
@@ -1561,6 +1896,7 @@ impl eframe::App for GetLogApp {
         self.poll_engine();
         self.flush_dirty();
 
+        self.handle_preset_shortcuts(ctx);
         self.update_topbar(ctx);
         self.clamp_panel_widths(ctx.screen_rect().width());
         self.ui_left(ctx);
@@ -1590,7 +1926,10 @@ impl eframe::App for GetLogApp {
 
 /// 中央主框背景光斑（清屏色由 clear_color 提供）
 fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/getlog-icon.png"));
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/getlog-icon.png"
+    ));
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
@@ -1604,7 +1943,10 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 }
 
 pub fn app_icon() -> Option<egui::IconData> {
-    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/getlog-icon.png"));
+    let bytes = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/getlog-icon.png"
+    ));
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     Some(egui::IconData {
         rgba: img.as_raw().clone(),
@@ -1613,6 +1955,97 @@ pub fn app_icon() -> Option<egui::IconData> {
     })
 }
 
+/// 解析快捷键文本（如 "F1"、"Alt+1"、"Ctrl+Shift+A"）并判断当前帧是否按下
+pub fn parse_shortcut(spec: &str) -> Option<(egui::Modifiers, egui::Key)> {
+    let raw = spec.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = raw
+        .split('+')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let key_str = parts[parts.len() - 1];
+    let key = egui::Key::from_name(key_str)
+        .or_else(|| egui::Key::from_name(&key_str.to_ascii_uppercase()))?;
+    let mut mods = egui::Modifiers::NONE;
+    for part in &parts[..parts.len() - 1] {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "control" => mods.ctrl = true,
+            "alt" | "option" => mods.alt = true,
+            "shift" => mods.shift = true,
+            "cmd" | "command" | "meta" | "win" => mods.command = true,
+            _ => return None,
+        }
+    }
+    // 普通字母/数字必须配合修饰键，避免输入文字时误触发；F1~F24 可直接使用
+    let is_function_key = matches!(
+        key,
+        egui::Key::F1
+            | egui::Key::F2
+            | egui::Key::F3
+            | egui::Key::F4
+            | egui::Key::F5
+            | egui::Key::F6
+            | egui::Key::F7
+            | egui::Key::F8
+            | egui::Key::F9
+            | egui::Key::F10
+            | egui::Key::F11
+            | egui::Key::F12
+    );
+    if !is_function_key && !(mods.ctrl || mods.alt || mods.command) {
+        return None;
+    }
+    Some((mods, key))
+}
+
+/// 将用户输入的快捷键规范化为 "Alt+1" / "Ctrl+Shift+A" 形式；无效返回 None
+pub fn normalize_shortcut(spec: &str) -> Option<String> {
+    let (mods, key) = parse_shortcut(spec)?;
+    let mut parts: Vec<String> = Vec::new();
+    if mods.ctrl {
+        parts.push("Ctrl".into());
+    }
+    if mods.alt {
+        parts.push("Alt".into());
+    }
+    if mods.shift {
+        parts.push("Shift".into());
+    }
+    if mods.command {
+        parts.push("Cmd".into());
+    }
+    let name = key.name();
+    parts.push(if name.len() == 1 {
+        name.to_ascii_uppercase()
+    } else {
+        name.to_string()
+    });
+    Some(parts.join("+"))
+}
+
+fn shortcut_pressed(ctx: &egui::Context, spec: &str) -> bool {
+    let Some((mods, key)) = parse_shortcut(spec) else {
+        return false;
+    };
+    ctx.input(|i| {
+        if i.modifiers.ctrl != mods.ctrl
+            || i.modifiers.alt != mods.alt
+            || i.modifiers.shift != mods.shift
+        {
+            return false;
+        }
+        if mods.command && !(i.modifiers.command || i.modifiers.mac_cmd) {
+            return false;
+        }
+        i.key_pressed(key)
+    })
+}
 
 #[cfg(test)]
 mod tests {
@@ -1629,6 +2062,23 @@ mod tests {
             format_bytes(3 * 1024 * 1024 + 512 * 1024),
             ("3.5".to_string(), "MB")
         );
+    }
+
+    #[test]
+    fn shortcut_parse_and_normalize() {
+        use super::{normalize_shortcut, parse_shortcut};
+        assert!(parse_shortcut("F1").is_some());
+        assert!(parse_shortcut("f2").is_some(), "F 键大小写应兼容");
+        assert!(parse_shortcut("Alt+1").is_some());
+        assert!(parse_shortcut("Ctrl+Shift+A").is_some());
+        assert!(parse_shortcut("A").is_none(), "普通字母必须带修饰键");
+        assert!(parse_shortcut("Alt+Unknown").is_none());
+        assert_eq!(normalize_shortcut("alt+1").as_deref(), Some("Alt+1"));
+        assert_eq!(
+            normalize_shortcut("ctrl+shift+a").as_deref(),
+            Some("Ctrl+Shift+A")
+        );
+        assert_eq!(normalize_shortcut("f12").as_deref(), Some("F12"));
     }
 
     #[test]

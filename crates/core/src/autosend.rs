@@ -111,11 +111,7 @@ fn default_name(content: &str) -> String {
         .map(|l| l.trim())
         .find(|l| !l.is_empty())
         .unwrap_or("指令");
-    let cleaned: String = first
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(24)
-        .collect();
+    let cleaned: String = first.chars().filter(|c| !c.is_control()).take(24).collect();
     if cleaned.is_empty() {
         "指令".to_string()
     } else {

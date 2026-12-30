@@ -102,7 +102,8 @@ pub fn build_router(state: AppState) -> Router {
         if dir.exists() {
             app = app.fallback_service(ServeDir::new(dir));
         } else {
-            app = app.fallback(|| async { Json(json!({ "message": "GetLog backend is running" })) });
+            app =
+                app.fallback(|| async { Json(json!({ "message": "GetLog backend is running" })) });
         }
     } else {
         #[cfg(feature = "embed-web")]
@@ -111,12 +112,16 @@ pub fn build_router(state: AppState) -> Router {
         }
         #[cfg(not(feature = "embed-web"))]
         {
-            app = app.fallback(|| async { Json(json!({ "message": "GetLog backend is running" })) });
+            app =
+                app.fallback(|| async { Json(json!({ "message": "GetLog backend is running" })) });
         }
     }
 
-    app.layer(middleware::from_fn_with_state(state.clone(), auth_middleware))
-        .with_state(state)
+    app.layer(middleware::from_fn_with_state(
+        state.clone(),
+        auth_middleware,
+    ))
+    .with_state(state)
 }
 
 async fn auth_middleware(
@@ -129,10 +134,10 @@ async fn auth_middleware(
             .headers()
             .get("x-auth-token")
             .and_then(|v| v.to_str().ok());
-        let query_token = req.uri().query().and_then(|q| {
-            q.split('&')
-                .find_map(|kv| kv.strip_prefix("token="))
-        });
+        let query_token = req
+            .uri()
+            .query()
+            .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("token=")));
         if header != Some(token.as_str()) && query_token != Some(token.as_str()) {
             return Err(StatusCode::UNAUTHORIZED);
         }

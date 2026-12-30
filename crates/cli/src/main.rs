@@ -1,5 +1,8 @@
 // 发布版在 Windows 上使用 GUI 子系统：双击 exe 不再弹出黑色命令行窗口
-#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(
+    all(target_os = "windows", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -11,7 +14,11 @@ use getlog_core::engine::SerialEngine;
 use getlog_core::models::{PortSettings, SendRequest};
 
 #[derive(Parser, Debug)]
-#[command(name = "GetLog", version, about = "GetLog 串口调试工具（免安装便携版，原生桌面窗口，Windows/macOS/Linux）")]
+#[command(
+    name = "GetLog",
+    version,
+    about = "GetLog 串口调试工具（免安装便携版，原生桌面窗口，Windows/macOS/Linux）"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -43,6 +50,10 @@ struct Cli {
     /// 允许任意 Origin（仅局域网部署时使用）
     #[arg(long, global = true)]
     allow_any_origin: bool,
+
+    /// 强制以新实例窗口启动（使用独立配置与日志文件名，不占用默认窗口槽位）
+    #[arg(long, global = true)]
+    new_instance: bool,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -81,7 +92,24 @@ fn main() {
 
     if app_mode {
         // 原生桌面窗口：直接在当前线程运行 GUI 事件循环，不启动本地 HTTP 服务，也不依赖浏览器
-        if let Err(e) = getlog_gui::run(cli.config.clone()) {
+        // 未显式指定 --config 时自动申请实例槽位：第一个窗口沿用 config/config.json，
+        // 后续窗口各自使用独立配置与日志文件名，互不覆盖。
+        let lease = if cli.config.is_none() {
+            Some(getlog_core::config::acquire_gui_instance(cli.new_instance))
+        } else {
+            None
+        };
+        let config_path = cli
+            .config
+            .clone()
+            .or_else(|| lease.as_ref().map(|l| l.config_path.clone()));
+        let title = match &lease {
+            Some(l) if l.slot > 0 => format!("GetLog - 窗口 {}", l.slot + 1),
+            _ => "GetLog".to_string(),
+        };
+        let result = getlog_gui::run_window(config_path, title);
+        drop(lease);
+        if let Err(e) = result {
             tracing::error!("GetLog 启动失败: {}", e);
             eprintln!("GetLog 启动失败: {}", e);
             #[cfg(target_os = "windows")]
@@ -91,7 +119,10 @@ fn main() {
         return;
     }
 
-    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             eprintln!("启动运行时失败: {}", e);
@@ -252,12 +283,18 @@ fn open_browser(url: &str) -> std::io::Result<()> {
     }
     #[cfg(target_os = "macos")]
     {
-        std::process::Command::new("open").arg(url).spawn().map(|_| ())
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map(|_| ())
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some() {
-            std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ())
+            std::process::Command::new("xdg-open")
+                .arg(url)
+                .spawn()
+                .map(|_| ())
         } else {
             Ok(())
         }
@@ -278,11 +315,6 @@ fn show_error_dialog(message: &str) {
     let wide: Vec<u16> = message.encode_utf16().chain(std::iter::once(0)).collect();
     let title: Vec<u16> = "GetLog".encode_utf16().chain(std::iter::once(0)).collect();
     unsafe {
-        MessageBoxW(
-            0,
-            wide.as_ptr(),
-            title.as_ptr(),
-            MB_OK | MB_ICONERROR,
-        );
+        MessageBoxW(0, wide.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
     }
 }

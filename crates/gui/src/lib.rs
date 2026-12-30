@@ -9,10 +9,15 @@ use getlog_core::engine::SerialEngine;
 
 /// 启动原生桌面应用窗口（阻塞直到窗口关闭）
 pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
+    run_window(config_path, "GetLog".to_string())
+}
+
+/// 启动使用指定标题与独立配置文件的窗口（多窗口实例）
+pub fn run_window(config_path: Option<PathBuf>, title: String) -> Result<(), String> {
     let engine = SerialEngine::new(config_path).map_err(|e| e.to_string())?;
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("GetLog")
+        .with_title(title.clone())
         .with_inner_size([1500.0, 930.0])
         // 允许拖到很窄，窄窗口时左右栏自动让位，中栏至少保留「当前会话」标题
         .with_min_inner_size([260.0, 240.0])
@@ -26,7 +31,7 @@ pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
     };
     let engine_for_app = engine.clone();
     let result = eframe::run_native(
-        "GetLog",
+        &title,
         options,
         Box::new(move |cc| Ok(Box::new(app::GetLogApp::new(cc, engine_for_app)))),
     );
