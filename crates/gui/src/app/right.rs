@@ -599,16 +599,21 @@ impl GetLogApp {
                                             }
                                         } else if from != i {
                                             let y = if after {
-                                                row_rect.bottom()
+                                                row_rect.bottom() - 1.5
                                             } else {
-                                                row_rect.top()
+                                                row_rect.top() + 1.5
                                             };
-                                            ui.painter().line_segment(
+                                            let painter =
+                                                ui.ctx().layer_painter(egui::LayerId::new(
+                                                    egui::Order::Foreground,
+                                                    egui::Id::new("preset_drag_line"),
+                                                ));
+                                            painter.line_segment(
                                                 [
                                                     egui::pos2(row_rect.left() + 2.0, y),
                                                     egui::pos2(row_rect.right() - 2.0, y),
                                                 ],
-                                                Stroke::new(2.0_f32, theme::PRIMARY),
+                                                Stroke::new(2.5_f32, theme::PRIMARY),
                                             );
                                         }
                                     }
