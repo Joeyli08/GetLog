@@ -286,6 +286,16 @@ pub struct HighlightSpan {
     /// 背景高亮色，空字符串表示不填充背景
     #[serde(default)]
     pub background: String,
+    /// 预先计算好的原文 UTF-8 字节区间（仅内部渲染使用，不参与序列化）
+    #[serde(skip)]
+    pub start_byte: usize,
+    #[serde(skip)]
+    pub end_byte: usize,
+    /// 预先解析好的 RGB 颜色（仅内部渲染使用，不参与序列化）
+    #[serde(skip)]
+    pub color_rgb: Option<[u8; 3]>,
+    #[serde(skip)]
+    pub background_rgb: Option<[u8; 3]>,
 }
 
 /// 渲染后的接收/发送帧，直接可交给前端展示

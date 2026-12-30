@@ -18,8 +18,8 @@ fn section_frame() -> egui::Frame {
 
 impl GetLogApp {
     pub fn ui_right(&mut self, ctx: &egui::Context) {
-        // 收起后完全隐藏（展开请用顶部「收发」按钮）
-        if self.right_collapsed {
+        // 用户收起或窗口过窄自动让位时完全隐藏
+        if self.right_collapsed || !self.show_right_panel {
             return;
         }
         let screen_w = ctx.screen_rect().width();
@@ -350,12 +350,8 @@ impl GetLogApp {
         let mut send_id: Option<String> = None;
         let mut edited = false;
         let mut delete_idx: Option<usize> = None;
-        let status_items: Vec<(String, u32, bool)> = self
-            .auto_status
-            .items
-            .iter()
-            .map(|x| (x.item.id.clone(), x.sent, x.done))
-            .collect();
+        // 直接借用当前状态列表，避免每帧克隆所有 id
+        let status_items = &self.auto_status.items;
         let running = self.auto_status.running;
 
         egui::ScrollArea::vertical()
@@ -439,16 +435,19 @@ impl GetLogApp {
                             {
                                 edited = true;
                             }
-                            let st = status_items.iter().find(|(id, _, _)| id == &it.id);
+                            let st = status_items
+                                .iter()
+                                .find(|x| x.item.id == it.id)
+                                .map(|x| (x.sent, x.done));
                             let (txt, color) = match st {
-                                Some((_, sent, done)) => {
+                                Some((sent, done)) => {
                                     if !it.enabled {
                                         ("已停用".to_string(), theme::MUTED)
-                                    } else if *done {
+                                    } else if done {
                                         (format!("已完成 {} 次", sent), theme::MUTED)
                                     } else if running {
                                         (format!("运行中 · 已发 {}", sent), theme::TEAL_TEXT)
-                                    } else if *sent > 0 {
+                                    } else if sent > 0 {
                                         (format!("已发 {} 次", sent), theme::MUTED)
                                     } else {
                                         ("待机".to_string(), theme::MUTED)

@@ -62,6 +62,16 @@ impl Framer {
         }
 
         let mut out = Vec::new();
+        // 同一批数据共享同一个 now：时间差只需在进入循环前计算一次，
+        // 只有进入新帧（pending 为空）时才从 0 重新计时
+        let mut elapsed_ms = match self.pending_since {
+            Some(since) if !self.pending.is_empty() => {
+                (now - since).num_milliseconds().max(0) as u64
+            }
+            _ => 0,
+        };
+        let gap_ms = self.cfg.frame_gap_ms;
+        let max_bytes = self.cfg.max_frame_bytes.max(64);
         for &b in data {
             if self.skip_next_lf {
                 self.skip_next_lf = false;
@@ -78,6 +88,7 @@ impl Framer {
 
             if self.pending.is_empty() {
                 self.pending_since = Some(now);
+                elapsed_ms = 0;
             }
 
             match self.cfg.mode {
@@ -90,6 +101,7 @@ impl Framer {
                             _ => {}
                         }
                         out.push(self.take_frame());
+                        elapsed_ms = 0;
                         continue;
                     }
                     self.pending.push(b);
@@ -99,19 +111,19 @@ impl Framer {
                     let per_line = self.cfg.hex_bytes_per_line.max(1);
                     if self.pending.len() >= per_line {
                         out.push(self.take_frame());
+                        elapsed_ms = 0;
                         continue;
                     }
                 }
                 FrameMode::Stream => unreachable!(),
             }
 
-            if self.pending.len() >= self.cfg.max_frame_bytes.max(64) {
+            if self.pending.len() >= max_bytes {
                 out.push(self.take_frame());
-            } else if let Some(since) = self.pending_since {
-                let elapsed = (now - since).num_milliseconds().max(0) as u64;
-                if self.cfg.frame_gap_ms > 0 && elapsed >= self.cfg.frame_gap_ms {
-                    out.push(self.take_frame());
-                }
+                elapsed_ms = 0;
+            } else if gap_ms > 0 && elapsed_ms >= gap_ms {
+                out.push(self.take_frame());
+                elapsed_ms = 0;
             }
         }
         out

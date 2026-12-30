@@ -5,6 +5,7 @@ mod modals;
 mod right;
 mod session;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -87,6 +88,28 @@ pub struct ImportDialog {
     pub focus_text: bool,
 }
 
+/// 标题栏统计数字缓存：状态未变化时不再每帧重复格式化字符串
+#[derive(Default)]
+pub struct StatsCache {
+    key: Option<(u64, u64, u64, u64)>,
+    pub rate_txt: String,
+    pub rate_unit: &'static str,
+    pub time_txt: String,
+    pub rx_txt: String,
+    pub rx_unit: &'static str,
+    pub tx_txt: String,
+    pub tx_unit: &'static str,
+}
+
+/// 连接状态药丸文案缓存：连接状态未变化时复用标题与悬停提示
+pub struct PillCache {
+    connected: bool,
+    port: Option<String>,
+    settings: Option<getlog_core::models::PortSettings>,
+    title: String,
+    hover: String,
+}
+
 pub struct GetLogApp {
     pub engine: Arc<SerialEngine>,
     pub rx: tokio::sync::broadcast::Receiver<EngineEvent>,
@@ -98,9 +121,11 @@ pub struct GetLogApp {
     pub record: Option<LogStatus>,
     pub ports: Vec<PortInfo>,
     pub baud_rates: Vec<u32>,
-    pub frames: Vec<LogFrame>,
-    pub ana_frames: Vec<LogFrame>,
+    pub frames: VecDeque<Arc<LogFrame>>,
+    pub ana_frames: VecDeque<Arc<LogFrame>>,
     pub auto_status: AutoSendStatus,
+    stats_cache: StatsCache,
+    pill_cache: Option<PillCache>,
 
     // 界面状态
     pub left_collapsed: bool,
@@ -109,6 +134,10 @@ pub struct GetLogApp {
     pub left_width: f32,
     /// 右栏（发送接收）宽度，可拖动分割线调整
     pub right_width: f32,
+    /// 当前帧左栏是否实际显示（窗口过窄时自动让位给中栏）
+    pub show_left_panel: bool,
+    /// 当前帧右栏是否实际显示（窗口过窄时自动让位给中栏）
+    pub show_right_panel: bool,
     /// 日志分析是否收起（收起后完全隐藏，当前会话占满中栏）
     pub ana_collapsed: bool,
     /// 日志分析停靠位置：上 / 下 / 左 / 右
@@ -346,6 +375,17 @@ fn is_ana(f: &LogFrame) -> bool {
 
 const MAX_FRAMES: usize = 2000;
 
+/// 只有会影响当前会话帧渲染的配置变化才需要重渲染历史帧
+fn render_relevant_changed(a: &AppConfig, b: &AppConfig) -> bool {
+    a.filter != b.filter
+        || a.highlights != b.highlights
+        || a.display.mode != b.display.mode
+        || a.display.encoding != b.display.encoding
+        || a.display.timestamp_format != b.display.timestamp_format
+        || a.display.show_echo != b.display.show_echo
+        || a.display.filter_tx != b.display.filter_tx
+}
+
 fn escaped_auto_item(item: &AutoSendItem) -> AutoSendItem {
     let mut it = item.clone();
     it.content = esc_ctrl(&item.content);
@@ -369,7 +409,11 @@ impl GetLogApp {
         let log = engine.log_status();
         let ports = engine.list_ports();
         let baud_rates = engine.standard_baud_rates();
-        let frames = engine.frames(MAX_FRAMES, false);
+        let frames: VecDeque<Arc<LogFrame>> = engine
+            .frames(MAX_FRAMES, false)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
         let ana_frames = frames.iter().filter(|f| is_ana(f)).cloned().collect();
         let auto_status = engine.auto_send_status();
         let selected_port = config.port.name.clone();
@@ -380,7 +424,7 @@ impl GetLogApp {
         let rx = engine.subscribe();
         let baud_text = config.port.baud_rate.to_string();
 
-        Self {
+        let app = Self {
             engine: engine.clone(),
             rx,
             config,
@@ -392,10 +436,14 @@ impl GetLogApp {
             frames,
             ana_frames,
             auto_status,
+            stats_cache: StatsCache::default(),
+            pill_cache: None,
             left_collapsed: false,
             right_collapsed: false,
             left_width: LEFT_DEFAULT_WIDTH,
             right_width: RIGHT_DEFAULT_WIDTH,
+            show_left_panel: true,
+            show_right_panel: true,
             ana_collapsed: false,
             ana_dock: AnaDock::Bottom,
             session_split: 0.58,
@@ -429,30 +477,76 @@ impl GetLogApp {
             logo,
             last_poll: Instant::now(),
             scroll_bottom_pending: false,
-        }
+        };
+        // 引擎事件到达时立即唤醒界面重绘，空闲时无需固定 80ms 轮询
+        let wake_ctx = cc.egui_ctx.clone();
+        engine.set_event_wake(move || wake_ctx.request_repaint());
+        app
     }
 
     /// 左栏允许的最大宽度：给右栏与中栏（至少「当前会话」四字）留出空间
     pub(crate) fn max_left_width(&self, screen_w: f32) -> f32 {
-        let right = if self.right_collapsed { 0.0 } else { self.right_width };
+        let right = if self.right_collapsed || !self.show_right_panel { 0.0 } else { self.right_width };
         (screen_w - right - MIN_CENTER_WIDTH).max(LEFT_MIN_WIDTH)
     }
 
     /// 右栏允许的最大宽度：给左栏与中栏（至少「当前会话」四字）留出空间
     pub(crate) fn max_right_width(&self, screen_w: f32) -> f32 {
-        let left = if self.left_collapsed { 0.0 } else { self.left_width };
+        let left = if self.left_collapsed || !self.show_left_panel { 0.0 } else { self.left_width };
         (screen_w - left - MIN_CENTER_WIDTH).max(RIGHT_MIN_WIDTH)
     }
 
-    /// 窗口尺寸变化后收敛左右栏宽度，确保中栏不会被挤到小于「当前会话」标题
+    /// 窗口尺寸变化后收敛左右栏宽度；窗口过窄时优先收起右栏、再收起左栏，
+    /// 保证中栏始终至少有「当前会话」标题所需的宽度，可以一路拖窄到只显示标题。
     fn clamp_panel_widths(&mut self, screen_w: f32) {
-        if !self.left_collapsed {
-            let max_w = self.max_left_width(screen_w);
-            self.left_width = self.left_width.clamp(LEFT_MIN_WIDTH, max_w);
+        let center_min = MIN_CENTER_WIDTH;
+        let mut show_left = !self.left_collapsed;
+        let mut show_right = !self.right_collapsed;
+
+        // 先按最小宽度判断能否同时容纳左右栏与中栏
+        if show_left && show_right && screen_w < LEFT_MIN_WIDTH + RIGHT_MIN_WIDTH + center_min {
+            show_right = false;
         }
-        if !self.right_collapsed {
-            let max_w = self.max_right_width(screen_w);
-            self.right_width = self.right_width.clamp(RIGHT_MIN_WIDTH, max_w);
+        if show_left && screen_w < LEFT_MIN_WIDTH + center_min {
+            show_left = false;
+        }
+        if show_right && screen_w < RIGHT_MIN_WIDTH + center_min {
+            show_right = false;
+        }
+        self.show_left_panel = show_left;
+        self.show_right_panel = show_right;
+
+        match (show_left, show_right) {
+            (true, true) => {
+                let max_total = (screen_w - center_min).max(LEFT_MIN_WIDTH + RIGHT_MIN_WIDTH);
+                let mut l = self.left_width.clamp(LEFT_MIN_WIDTH, max_total);
+                let mut r = self.right_width.clamp(RIGHT_MIN_WIDTH, max_total);
+                if l + r > max_total {
+                    // 先压缩右栏到最小宽度，仍不够再压缩左栏
+                    let excess = l + r - max_total;
+                    let cut_r = excess.min(r - RIGHT_MIN_WIDTH);
+                    r -= cut_r;
+                    let rest = excess - cut_r;
+                    l = (l - rest).max(LEFT_MIN_WIDTH);
+                    if l + r > max_total {
+                        r = (max_total - l).max(RIGHT_MIN_WIDTH);
+                    }
+                    if l + r > max_total {
+                        l = (max_total - r).max(LEFT_MIN_WIDTH);
+                    }
+                }
+                self.left_width = l;
+                self.right_width = r;
+            }
+            (true, false) => {
+                let max_w = (screen_w - center_min).max(LEFT_MIN_WIDTH);
+                self.left_width = self.left_width.clamp(LEFT_MIN_WIDTH, max_w);
+            }
+            (false, true) => {
+                let max_w = (screen_w - center_min).max(RIGHT_MIN_WIDTH);
+                self.right_width = self.right_width.clamp(RIGHT_MIN_WIDTH, max_w);
+            }
+            (false, false) => {}
         }
     }
 
@@ -474,10 +568,13 @@ impl GetLogApp {
     }
 
     pub fn set_config(&mut self, cfg: AppConfig) {
+        let reload = render_relevant_changed(&self.config, &cfg);
         self.settings = SettingsDraft::from_config(&cfg);
         self.config = cfg;
         self.sync_drafts();
-        self.reload_frames();
+        if reload {
+            self.reload_frames();
+        }
     }
 
     /// 外部变化后同步草稿（保留正在编辑且尚未保存的草稿）
@@ -494,23 +591,28 @@ impl GetLogApp {
     }
 
     pub fn reload_frames(&mut self) {
-        self.frames = self.engine.frames(MAX_FRAMES, false);
+        self.frames = self
+            .engine
+            .frames(MAX_FRAMES, false)
+            .into_iter()
+            .map(Arc::new)
+            .collect();
         self.ana_frames = self.frames.iter().filter(|f| is_ana(f)).cloned().collect();
         self.scroll_bottom_pending = true;
     }
 
     fn append_frame(&mut self, f: LogFrame) {
-        if self.frames.len() >= MAX_FRAMES {
-            let drop_n = self.frames.len() - MAX_FRAMES + 1;
-            self.frames.drain(0..drop_n);
+        let f = Arc::new(f);
+        while self.frames.len() >= MAX_FRAMES {
+            self.frames.pop_front();
         }
         if is_ana(&f) {
-            if self.ana_frames.len() >= MAX_FRAMES {
-                self.ana_frames.remove(0);
+            while self.ana_frames.len() >= MAX_FRAMES {
+                self.ana_frames.pop_front();
             }
-            self.ana_frames.push(f.clone());
+            self.ana_frames.push_back(f.clone());
         }
-        self.frames.push(f);
+        self.frames.push_back(f);
     }
 
     fn process_events(&mut self) {
@@ -556,10 +658,7 @@ impl GetLogApp {
                     }
                     EngineEvent::ConfigChanged { config } => {
                         self.baud_text = config.port.baud_rate.to_string();
-                        self.settings = SettingsDraft::from_config(&config);
-                        self.config = config;
-                        self.sync_drafts();
-                        self.reload_frames();
+                        self.set_config(config);
                     }
                     EngineEvent::Error { message } => self.toast(message),
                 },
@@ -651,10 +750,9 @@ impl GetLogApp {
             ..Default::default()
         }) {
             Ok(cfg) => {
-                self.config = cfg;
-                self.filter_draft = self.config.highlights.clone();
+                self.filter_draft = cfg.highlights.clone();
                 self.filter_dirty_at = None;
-                self.reload_frames();
+                self.set_config(cfg);
             }
             Err(e) => {
                 self.filter_dirty_at = None;
@@ -857,60 +955,82 @@ impl GetLogApp {
     /// 连接状态药丸（显示在「当前会话」标题右侧，点击可连接 / 断开）
     pub fn connection_pill(&mut self, ui: &mut egui::Ui) {
         let connected = self.status.connected;
-        let pill_bg = if connected { theme::PRIMARY_SOFT } else { theme::SURFACE_HIGH };
-        let title = if connected {
-            format!("已连接 {}", self.status.port.clone().unwrap_or_default())
-        } else {
-            "未连接".to_string()
-        };
-        let hover = if connected {
-            match &self.status.settings {
-                Some(s) => s.summary(),
-                None => title.clone(),
+        let need_refresh = match &self.pill_cache {
+            Some(c) => {
+                c.connected != connected
+                    || c.port != self.status.port
+                    || c.settings != self.status.settings
             }
-        } else {
-            "点击连接串口（或按左侧「打开串口」）".to_string()
+            None => true,
         };
-        let text_color = if connected { theme::PRIMARY_DARK } else { theme::MUTED };
-        let galley = ui.painter().layout_no_wrap(
-            title.clone(),
-            egui::FontId::proportional(11.5),
-            text_color,
-        );
-        let dot_w = 8.0;
-        let gap = 5.0;
-        let pad = 9.0;
-        let pill_w = pad + dot_w + gap + galley.size().x + pad;
-        let (cell, _) = ui.allocate_exact_size(
-            egui::vec2(pill_w, HEADER_ROW_H),
-            egui::Sense::hover(),
-        );
-        let rect = egui::Rect::from_center_size(
-            cell.center(),
-            egui::vec2(pill_w, HEADER_BOX_H),
-        );
-        let painter = ui.painter();
-        painter.rect_filled(rect, 9.0, pill_bg);
-        painter.rect_stroke(
-            rect,
-            9.0,
-            Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)),
-            egui::StrokeKind::Inside,
-        );
-        let cy = rect.center().y;
-        painter.circle_filled(
-            egui::pos2(rect.left() + pad + dot_w / 2.0, cy),
-            4.0,
-            if connected { theme::PRIMARY } else { theme::OUTLINE },
-        );
-        painter.galley(
-            egui::pos2(rect.left() + pad + dot_w + gap, cy - galley.size().y / 2.0),
-            galley,
-            text_color,
-        );
-        let pill_id = ui.make_persistent_id("conn_pill");
-        let click = ui.interact(cell, pill_id, egui::Sense::click()).on_hover_text(hover);
-        if click.clicked() {
+        if need_refresh {
+            let title = if connected {
+                format!("已连接 {}", self.status.port.clone().unwrap_or_default())
+            } else {
+                "未连接".to_string()
+            };
+            let hover = if connected {
+                match &self.status.settings {
+                    Some(s) => s.summary(),
+                    None => title.clone(),
+                }
+            } else {
+                "点击连接串口（或按左侧「打开串口」）".to_string()
+            };
+            self.pill_cache = Some(PillCache {
+                connected,
+                port: self.status.port.clone(),
+                settings: self.status.settings.clone(),
+                title,
+                hover,
+            });
+        }
+        let clicked = {
+            let cache = self.pill_cache.as_ref().unwrap();
+            let pill_bg = if connected { theme::PRIMARY_SOFT } else { theme::SURFACE_HIGH };
+            let text_color = if connected { theme::PRIMARY_DARK } else { theme::MUTED };
+            let galley = ui.painter().layout_no_wrap(
+                cache.title.clone(),
+                egui::FontId::proportional(11.5),
+                text_color,
+            );
+            let dot_w = 8.0;
+            let gap = 5.0;
+            let pad = 9.0;
+            let pill_w = pad + dot_w + gap + galley.size().x + pad;
+            let (cell, _) = ui.allocate_exact_size(
+                egui::vec2(pill_w, HEADER_ROW_H),
+                egui::Sense::hover(),
+            );
+            let rect = egui::Rect::from_center_size(
+                cell.center(),
+                egui::vec2(pill_w, HEADER_BOX_H),
+            );
+            let painter = ui.painter();
+            painter.rect_filled(rect, 9.0, pill_bg);
+            painter.rect_stroke(
+                rect,
+                9.0,
+                Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)),
+                egui::StrokeKind::Inside,
+            );
+            let cy = rect.center().y;
+            painter.circle_filled(
+                egui::pos2(rect.left() + pad + dot_w / 2.0, cy),
+                4.0,
+                if connected { theme::PRIMARY } else { theme::OUTLINE },
+            );
+            painter.galley(
+                egui::pos2(rect.left() + pad + dot_w + gap, cy - galley.size().y / 2.0),
+                galley,
+                text_color,
+            );
+            let pill_id = ui.make_persistent_id("conn_pill");
+            ui.interact(cell, pill_id, egui::Sense::click())
+                .on_hover_text(cache.hover.clone())
+                .clicked()
+        };
+        if clicked {
             self.connect_or_disconnect();
         }
     }
@@ -1254,7 +1374,6 @@ impl eframe::App for GetLogApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(80));
         self.process_events();
         self.poll_engine();
         self.flush_dirty();
@@ -1267,10 +1386,22 @@ impl eframe::App for GetLogApp {
         self.ui_modals(ctx);
         self.ui_toast(ctx);
 
-        // 自动发送运行中
-        if self.auto_status.running {
-            ctx.request_repaint_after(Duration::from_millis(50));
+        // 空闲时不固定高频重绘：事件到达会主动唤醒界面，这里只保留必要的低频刷新
+        let mut wait = Duration::from_millis(1000);
+        if self.status.connected {
+            wait = wait.min(Duration::from_millis(250));
         }
+        if self.toast.is_some()
+            || self.auto_dirty_at.is_some()
+            || self.filter_dirty_at.is_some()
+            || self.preset_dirty_at.is_some()
+        {
+            wait = wait.min(Duration::from_millis(100));
+        }
+        if self.auto_status.running {
+            wait = Duration::from_millis(50);
+        }
+        ctx.request_repaint_after(wait);
     }
 }
 

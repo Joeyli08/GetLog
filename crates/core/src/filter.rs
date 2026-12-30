@@ -9,6 +9,8 @@ pub struct FilterMatcher {
     mode: FilterMode,
     case_sensitive: bool,
     keywords: Vec<String>,
+    /// 所有关键词均为 ASCII 时，可用零分配的不区分大小写字节窗口匹配
+    ascii_only: bool,
     regex: Option<Regex>,
 }
 
@@ -21,6 +23,7 @@ impl FilterMatcher {
             .filter(|s| !s.is_empty())
             .map(|s| if cfg.case_sensitive { s.to_string() } else { s.to_lowercase() })
             .collect();
+        let ascii_only = keywords.iter().all(|k| k.is_ascii());
 
         let regex = if cfg.regex && !keywords.is_empty() {
             let pattern = keywords.join("|");
@@ -39,6 +42,7 @@ impl FilterMatcher {
             mode: cfg.mode,
             case_sensitive: cfg.case_sensitive,
             keywords,
+            ascii_only,
             regex,
         }
     }
@@ -51,12 +55,24 @@ impl FilterMatcher {
         let hit = match &self.regex {
             Some(re) => re.is_match(text),
             None => {
-                let haystack = if self.case_sensitive {
-                    text.to_string()
+                if self.case_sensitive {
+                    // 区分大小写时直接借用原文，避免无意义的整帧复制
+                    self.keywords.iter().any(|k| text.contains(k.as_str()))
+                } else if self.ascii_only && text.is_ascii() {
+                    // ASCII + ASCII 关键词：直接逐字节比较，全程零分配
+                    let haystack = text.as_bytes();
+                    self.keywords.iter().any(|k| {
+                        let needle = k.as_bytes();
+                        !needle.is_empty()
+                            && needle.len() <= haystack.len()
+                            && haystack
+                                .windows(needle.len())
+                                .any(|w| w.eq_ignore_ascii_case(needle))
+                    })
                 } else {
-                    text.to_lowercase()
-                };
-                self.keywords.iter().any(|k| haystack.contains(k))
+                    let lower = text.to_lowercase();
+                    self.keywords.iter().any(|k| lower.contains(k.as_str()))
+                }
             }
         };
         match self.mode {
@@ -104,5 +120,28 @@ mod tests {
         let m = FilterMatcher::new(&cfg);
         assert!(m.is_filtered("2026-12-30 boot"));
         assert!(!m.is_filtered("boot"));
+    }
+
+    #[test]
+    fn case_insensitive_ascii_and_unicode_still_match() {
+        let cfg = FilterConfig {
+            enabled: true,
+            mode: FilterMode::Exclude,
+            keywords: vec!["error".into(), "错误".into()],
+            case_sensitive: false,
+            regex: false,
+        };
+        let m = FilterMatcher::new(&cfg);
+        assert!(m.is_filtered("fatal ERROR happened"));
+        assert!(m.is_filtered("发生错误"));
+        assert!(!m.is_filtered("all good"));
+
+        let cfg_sensitive = FilterConfig {
+            case_sensitive: true,
+            ..cfg
+        };
+        let m2 = FilterMatcher::new(&cfg_sensitive);
+        assert!(m2.is_filtered("error"));
+        assert!(!m2.is_filtered("ERROR"));
     }
 }

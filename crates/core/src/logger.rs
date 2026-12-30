@@ -1,6 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
 
@@ -23,6 +24,11 @@ pub struct LogWriter {
     frames_written: u64,
     /// 当前分包的起始时间，用于按时间分包
     split_start: DateTime<Local>,
+    /// 复用的行输出缓冲，避免每帧重新分配
+    out: Vec<u8>,
+    /// 自上次 flush 以来写入的字节数
+    unflushed_bytes: usize,
+    last_flush: Instant,
 }
 
 impl LogWriter {
@@ -64,6 +70,9 @@ impl LogWriter {
             bytes_written: 0,
             frames_written: 0,
             split_start: now,
+            out: Vec::with_capacity(1024),
+            unflushed_bytes: 0,
+            last_flush: Instant::now(),
         })
     }
 
@@ -79,52 +88,46 @@ impl LogWriter {
         now: DateTime<Local>,
         analyzed: bool,
     ) -> Result<()> {
-        let mut out: Vec<u8> = Vec::new();
+        self.out.clear();
         match self.config.format {
-            LogFormat::Raw => out.extend_from_slice(&frame.raw),
+            LogFormat::Raw => self.out.extend_from_slice(&frame.raw),
             LogFormat::Text | LogFormat::Hex => {
                 let content = match self.config.format {
                     LogFormat::Text => frame.text.as_str(),
                     LogFormat::Hex => frame.hex.as_str(),
                     LogFormat::Raw => unreachable!(),
                 };
-                let lines = split_lines_preserving_ending(content);
-                if lines.is_empty() {
+                if content.is_empty() {
                     return Ok(());
                 }
-                let prefix = format!("[{}] ", now.format("%Y-%m-%d %H:%M:%S%.3f"));
-                for line in lines {
-                    let body = line.trim_end_matches(['\r', '\n']);
-                    if self.config.timestamp_each_line {
-                        out.extend_from_slice(prefix.as_bytes());
-                    }
-                    out.extend_from_slice(body.as_bytes());
-                    let ending = if line.ends_with("\r\n") {
-                        "\r\n"
-                    } else if line.ends_with('\n') {
-                        "\n"
-                    } else if line.ends_with('\r') {
-                        "\r"
-                    } else {
-                        "\n"
-                    };
-                    out.extend_from_slice(ending.as_bytes());
-                }
+                let prefix = if self.config.timestamp_each_line {
+                    Some(format!("[{}] ", now.format("%Y-%m-%d %H:%M:%S%.3f")))
+                } else {
+                    None
+                };
+                append_log_lines(&mut self.out, content, prefix.as_deref());
             }
         }
-        if !out.is_empty() {
-            self.file.write_all(&out)?;
-            self.bytes_written = self.bytes_written.saturating_add(out.len() as u64);
+        if !self.out.is_empty() {
+            let len = self.out.len();
+            self.file.write_all(&self.out)?;
+            self.bytes_written = self.bytes_written.saturating_add(len as u64);
             if analyzed {
                 if let Some(ff) = self.filter_file.as_mut() {
-                    ff.write_all(&out)?;
-                    ff.flush()?;
+                    ff.write_all(&self.out)?;
                 }
             }
+            self.unflushed_bytes = self.unflushed_bytes.saturating_add(len);
         }
-        self.file.flush()?;
         self.frames_written = self.frames_written.saturating_add(1);
 
+        // 批量刷新：累计 4KB 或距上次刷新超过 100ms 才真正落盘，
+        // 避免高频串口数据下每帧一次系统调用阻塞接收线程。
+        if self.unflushed_bytes >= 4096
+            || self.last_flush.elapsed() >= Duration::from_millis(100)
+        {
+            self.flush()?;
+        }
         if self.should_split(now) {
             self.rotate(now)?;
         }
@@ -162,7 +165,25 @@ impl LogWriter {
     }
 
     pub fn flush(&mut self) -> Result<()> {
-        self.file.flush().map_err(CoreError::Io)
+        self.file.flush().map_err(CoreError::Io)?;
+        if let Some(ff) = self.filter_file.as_mut() {
+            ff.flush().map_err(CoreError::Io)?;
+        }
+        self.unflushed_bytes = 0;
+        self.last_flush = Instant::now();
+        Ok(())
+    }
+
+    /// 距上次落盘超过 100ms 时刷新缓冲（由读线程超时轮询调用），
+    /// 保证串口空闲后最后一帧也能及时写盘。
+    pub fn flush_if_due(&mut self) -> Result<()> {
+        if self.unflushed_bytes == 0 {
+            return Ok(());
+        }
+        if self.last_flush.elapsed() >= Duration::from_millis(100) {
+            self.flush()?;
+        }
+        Ok(())
     }
 
     pub fn status(&self) -> LogStatus {
@@ -177,7 +198,7 @@ impl LogWriter {
     }
 
     fn rotate(&mut self, now: DateTime<Local>) -> Result<()> {
-        self.file.flush()?;
+        self.flush()?;
         let next = next_rotation_path(&self.base_path)?;
         let file = OpenOptions::new().create(true).append(true).open(&next)?;
         self.file = BufWriter::new(file);
@@ -277,6 +298,54 @@ fn next_rotation_path(path: &Path) -> Result<PathBuf> {
     Err(CoreError::Log("无法找到可用的轮转文件名".into()))
 }
 
+/// 逐行写入日志内容：保留原有换行形式，缺失换行时补 `\n`；
+/// 直接在复用缓冲中拼接，不再为每帧分配行切片 Vec。
+fn append_log_lines(out: &mut Vec<u8>, content: &str, prefix: Option<&str>) {
+    let bytes = content.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\n' {
+            append_one_line(out, &content[start..=i], prefix);
+            start = i + 1;
+            i += 1;
+        } else if bytes[i] == b'\r' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                append_one_line(out, &content[start..=i + 1], prefix);
+                i += 2;
+            } else {
+                append_one_line(out, &content[start..=i], prefix);
+                i += 1;
+            }
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < content.len() {
+        append_one_line(out, &content[start..], prefix);
+    }
+}
+
+fn append_one_line(out: &mut Vec<u8>, line: &str, prefix: Option<&str>) {
+    let body = line.trim_end_matches(['\r', '\n']);
+    if let Some(p) = prefix {
+        out.extend_from_slice(p.as_bytes());
+    }
+    out.extend_from_slice(body.as_bytes());
+    let ending = if line.ends_with("\r\n") {
+        "\r\n"
+    } else if line.ends_with('\n') {
+        "\n"
+    } else if line.ends_with('\r') {
+        "\r"
+    } else {
+        "\n"
+    };
+    out.extend_from_slice(ending.as_bytes());
+}
+
+#[cfg(test)]
 fn split_lines_preserving_ending(s: &str) -> Vec<&str> {
     let bytes = s.as_bytes();
     let mut out = Vec::new();

@@ -23,8 +23,8 @@ use crate::frame::{FrameConfig, Framer};
 use crate::highlight::HighlightMatcher;
 use crate::logger::{empty_status, LogWriter};
 use crate::models::{
-    ConnectionStatus, Direction, EngineEvent, LogFrame, LogStatus, PortInfo, PortSettings,
-    SendRequest, StoredFrame,
+    ConnectionStatus, Direction, EngineEvent, LogFormat, LogFrame, LogStatus, PortInfo,
+    PortSettings, SendRequest, StoredFrame,
 };
 use crate::port;
 use crate::preset::{new_id, PresetCommand};
@@ -74,7 +74,11 @@ struct EngineInner {
     config: RwLock<AppConfig>,
     config_path: PathBuf,
     status: Mutex<ConnectionStatus>,
-    frames: Mutex<VecDeque<StoredFrame>>,
+    frames: Mutex<VecDeque<Arc<StoredFrame>>>,
+    /// 配置版本号：读线程据此判断分帧配置是否需要刷新
+    config_version: AtomicU64,
+    /// 引擎事件回调（GUI 用于事件驱动重绘，避免空转轮询）
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     last_frame_at: Mutex<Option<DateTime<Local>>>,
     /// 近 3 秒接收字节采样 (时刻, 字节数)
     rx_samples: Mutex<VecDeque<(Instant, u64)>>,
@@ -137,6 +141,8 @@ impl SerialEngine {
             config_path: path,
             status: Mutex::new(ConnectionStatus::default()),
             frames: Mutex::new(VecDeque::new()),
+            config_version: AtomicU64::new(0),
+            wake: Mutex::new(None),
             last_frame_at: Mutex::new(None),
             rx_samples: Mutex::new(VecDeque::new()),
             last_stats_emit: Mutex::new(None),
@@ -157,6 +163,14 @@ impl SerialEngine {
 
     pub fn subscribe(&self) -> broadcast::Receiver<EngineEvent> {
         self.inner.event_tx.subscribe()
+    }
+
+    /// 注册事件唤醒回调：每次事件广播后调用，桌面端用它触发即时重绘
+    pub fn set_event_wake<F>(&self, f: F)
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        *self.inner.wake.lock().unwrap() = Some(Arc::new(f));
     }
 
     pub fn config_path(&self) -> PathBuf {
@@ -309,11 +323,14 @@ impl SerialEngine {
 
     pub fn frames(&self, limit: usize, include_filtered: bool) -> Vec<LogFrame> {
         let cache = self.inner.render.read().unwrap().clone();
-        let cfg = self.inner.config.read().unwrap();
-        let frames = self.inner.frames.lock().unwrap();
+        // 仅在锁内做 Arc 快照，渲染过程不再持有帧锁，避免阻塞串口接收线程写入新帧
+        let snapshot: Vec<Arc<StoredFrame>> = {
+            let frames = self.inner.frames.lock().unwrap();
+            frames.iter().cloned().collect()
+        };
         let mut out = Vec::new();
-        for stored in frames.iter().rev() {
-            let rendered = render_stored_frame(stored, &cache, &cfg);
+        for stored in snapshot.iter().rev() {
+            let rendered = render_stored_frame(stored, &cache);
             if include_filtered || !rendered.filtered_out {
                 out.push(rendered);
                 if out.len() >= limit {
@@ -548,6 +565,11 @@ fn emit(inner: &EngineInner, event: EngineEvent) {
         tracing::warn!(target: "getlog", "{}", message);
     }
     let _ = inner.event_tx.send(event);
+    // 先克隆回调再释放锁，避免持锁调用外部代码
+    let wake = inner.wake.lock().unwrap().clone();
+    if let Some(wake) = wake {
+        wake();
+    }
 }
 
 fn compute_status(inner: &EngineInner) -> ConnectionStatus {
@@ -580,32 +602,35 @@ fn frame_config(cfg: &AppConfig) -> FrameConfig {
     }
 }
 
-fn render_text(stored: &StoredFrame, cache: &RenderCache) -> String {
-    match cache.display.mode {
-        crate::models::DisplayMode::Text => decode_bytes(&stored.raw, cache.display.encoding),
-        crate::models::DisplayMode::Hex => format_hex(&stored.raw, true),
-    }
-}
-
-fn render_stored_frame(stored: &StoredFrame, cache: &RenderCache, cfg: &AppConfig) -> LogFrame {
+fn render_stored_frame(stored: &StoredFrame, cache: &RenderCache) -> LogFrame {
     let (hex, text) = if stored.direction == Direction::System {
         (String::new(), stored.system_text.clone().unwrap_or_default())
     } else {
-        (format_hex(&stored.raw, true), render_text(stored, cache))
+        let hex = format_hex(&stored.raw, true);
+        let text = match cache.display.mode {
+            crate::models::DisplayMode::Text => decode_bytes(&stored.raw, cache.display.encoding),
+            crate::models::DisplayMode::Hex => hex.clone(),
+        };
+        (hex, text)
     };
     let should_filter = stored.direction != Direction::System
         && (stored.direction == Direction::Rx || cache.display.filter_tx);
+    let filtered_out = should_filter && cache.filter.is_filtered(&text);
+    let highlights = cache.highlight.find_spans(&text);
     LogFrame {
         id: stored.id,
         direction: stored.direction,
         timestamp: stored.timestamp,
         delta_ms: stored.delta_ms,
-        timestamp_text: cfg.display.timestamp_format.format(&stored.timestamp, stored.delta_ms),
+        timestamp_text: cache
+            .display
+            .timestamp_format
+            .format(&stored.timestamp, stored.delta_ms),
         raw: stored.raw.clone(),
-        text: text.clone(),
+        text,
         hex,
-        filtered_out: should_filter && cache.filter.is_filtered(&text),
-        highlights: cache.highlight.find_spans(&text),
+        filtered_out,
+        highlights,
     }
 }
 
@@ -622,10 +647,16 @@ fn post_system(inner: &EngineInner, level: &str, message: impl Into<String>) {
         system_text: Some(message.clone()),
     };
     {
-        let cfg = inner.config.read().unwrap();
+        let max_frames = inner
+            .render
+            .read()
+            .unwrap()
+            .display
+            .max_history_frames
+            .max(100);
         let mut frames = inner.frames.lock().unwrap();
-        frames.push_back(stored);
-        while frames.len() > cfg.display.max_history_frames.max(100) {
+        frames.push_back(Arc::new(stored));
+        while frames.len() > max_frames {
             frames.pop_front();
         }
     }
@@ -644,9 +675,10 @@ fn ingest_frame(
     direction: Direction,
     raw: Vec<u8>,
     started_at: DateTime<Local>,
-) {
+    need_return: bool,
+) -> Option<LogFrame> {
     if raw.is_empty() {
-        return;
+        return None;
     }
     let now = Local::now();
     let delta_ms = {
@@ -659,18 +691,19 @@ fn ingest_frame(
         delta.max(0.0)
     };
     let id = inner.next_frame_id.fetch_add(1, Ordering::Relaxed);
-    let stored = StoredFrame {
+    let raw_len = raw.len() as u64;
+    let stored = Arc::new(StoredFrame {
         id,
         direction,
         timestamp: started_at,
         delta_ms,
-        raw: raw.clone(),
+        raw,
         system_text: None,
-    };
+    });
     if direction == Direction::Rx {
         let now_instant = Instant::now();
         let mut samples = inner.rx_samples.lock().unwrap();
-        samples.push_back((now_instant, raw.len() as u64));
+        samples.push_back((now_instant, raw_len));
         while samples
             .front()
             .is_some_and(|&(t, _)| now_instant.duration_since(t).as_secs_f64() > 3.0)
@@ -679,11 +712,13 @@ fn ingest_frame(
         }
     }
 
+    let cache = inner.render.read().unwrap().clone();
+
     {
-        let cfg = inner.config.read().unwrap();
+        let max_frames = cache.display.max_history_frames.max(100);
         let mut frames = inner.frames.lock().unwrap();
         frames.push_back(stored.clone());
-        while frames.len() > cfg.display.max_history_frames.max(100) {
+        while frames.len() > max_frames {
             frames.pop_front();
         }
     }
@@ -691,35 +726,44 @@ fn ingest_frame(
     {
         let mut st = inner.status.lock().unwrap();
         if direction == Direction::Rx {
-            st.rx_bytes = st.rx_bytes.saturating_add(raw.len() as u64);
+            st.rx_bytes = st.rx_bytes.saturating_add(raw_len);
             st.frames = st.frames.saturating_add(1);
         } else if direction == Direction::Tx {
             // TX 字节在 write_all 成功后已单独计数，此处不再重复
         }
     }
 
-    let cache = inner.render.read().unwrap().clone();
-    let cfg = inner.config.read().unwrap();
-    let frame = render_stored_frame(&stored, &cache, &cfg);
+    let frame = render_stored_frame(&stored, &cache);
 
     // 日志始终基于原始字节与显示编码渲染，与显示模式（Text/Hex）无关
-    if direction == Direction::Rx || cfg.log.include_tx {
-        let mut log_frame = frame.clone();
-        if cfg.log.format == crate::models::LogFormat::Text {
-            log_frame.text = decode_bytes(&raw, cfg.display.encoding);
-        } else {
-            log_frame.hex = format_hex(&raw, true);
-        }
+    let (include_tx, log_format) = {
+        let cfg = inner.config.read().unwrap();
+        (cfg.log.include_tx, cfg.log.format)
+    };
+    if direction == Direction::Rx || include_tx {
+        // Hex 显示 + 文本日志时才需要额外解码一次；其余组合直接复用已渲染字段
+        let log_owned;
+        let log_frame: &LogFrame =
+            if log_format == LogFormat::Text && cache.display.mode == crate::models::DisplayMode::Hex
+            {
+                log_owned = LogFrame {
+                    text: decode_bytes(&stored.raw, cache.display.encoding),
+                    ..frame.clone()
+                };
+                &log_owned
+            } else {
+                &frame
+            };
         // 与界面「日志分析」一致：命中高亮规则且会显示在当前会话中的帧
-        let analyzed = (direction == Direction::Rx || cfg.display.show_echo)
+        let analyzed = (direction == Direction::Rx || cache.display.show_echo)
             && !frame.highlights.is_empty();
         if let Some(writer) = inner.log.lock().unwrap().as_mut() {
-            if let Err(e) = writer.write_frame_analyzed(&log_frame, now, analyzed) {
+            if let Err(e) = writer.write_frame_analyzed(log_frame, now, analyzed) {
                 emit(inner, EngineEvent::Error { message: format!("写入日志失败: {}", e) });
             }
         }
         if let Some(writer) = inner.record.lock().unwrap().as_mut() {
-            if let Err(e) = writer.write_frame(&log_frame, now) {
+            if let Err(e) = writer.write_frame(log_frame, now) {
                 emit(inner, EngineEvent::Error { message: format!("写入录制文件失败: {}", e) });
             }
         }
@@ -727,10 +771,10 @@ fn ingest_frame(
 
     let visible = !frame.filtered_out
         && (direction == Direction::Rx || cache.display.show_echo);
+    let result = if need_return { Some(frame.clone()) } else { None };
     if visible {
         emit(inner, EngineEvent::Frame { frame });
     }
-
     // 节流推送统计（字节数 / 速率 / 时长），避免每帧都广播整份状态
     let should_emit_stats = {
         let mut last = inner.last_stats_emit.lock().unwrap();
@@ -748,6 +792,7 @@ fn ingest_frame(
             },
         );
     }
+    result
 }
 
 fn with_port<F, T>(inner: &EngineInner, f: F) -> Result<T>
@@ -834,8 +879,11 @@ fn read_loop(
     generation: u64,
     port_name: &str,
 ) {
-    let cfg = inner.config.read().unwrap().clone();
-    let mut framer = Framer::new(frame_config(&cfg));
+    let (mut framer, mut cfg_version) = {
+        let version = inner.config_version.load(Ordering::Acquire);
+        let cfg = inner.config.read().unwrap();
+        (Framer::new(frame_config(&cfg)), version)
+    };
     let mut buf = vec![0u8; 4096];
     let mut fatal = false;
 
@@ -846,16 +894,28 @@ fn read_loop(
             }
             Ok(n) => {
                 let now = Local::now();
-                let cfg_now = inner.config.read().unwrap().clone();
-                framer.update_config(frame_config(&cfg_now));
+                // 仅在配置版本变化时读取并刷新分帧配置，避免每次 read 克隆整份配置
+                let current_version = inner.config_version.load(Ordering::Acquire);
+                if current_version != cfg_version {
+                    let cfg_now = inner.config.read().unwrap();
+                    framer.update_config(frame_config(&cfg_now));
+                    cfg_version = current_version;
+                }
                 for piece in framer.push(&buf[..n], now) {
-                    ingest_frame(&inner, Direction::Rx, piece.raw, piece.started_at);
+                    ingest_frame(&inner, Direction::Rx, piece.raw, piece.started_at, false);
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {
                 let now = Local::now();
                 if let Some(piece) = framer.tick(now) {
-                    ingest_frame(&inner, Direction::Rx, piece.raw, piece.started_at);
+                    ingest_frame(&inner, Direction::Rx, piece.raw, piece.started_at, false);
+                }
+                // 日志批量缓冲的定时刷新：空闲超时期间补一次检查，避免最后一帧滞留内存
+                if let Some(w) = inner.log.lock().unwrap().as_mut() {
+                    let _ = w.flush_if_due();
+                }
+                if let Some(w) = inner.record.lock().unwrap().as_mut() {
+                    let _ = w.flush_if_due();
                 }
             }
             Err(e) => {
@@ -923,14 +983,19 @@ fn send_inner(inner: &EngineInner, req: SendRequest) -> Result<LogFrame> {
 }
 
 fn send_inner_opts(inner: &EngineInner, req: SendRequest, record_history: bool) -> Result<LogFrame> {
-    let cfg = inner.config.read().unwrap().clone();
-    let format = req.format.unwrap_or(cfg.send.format);
+    let (format, encoding, line_ending, echo) = {
+        let cfg = inner.config.read().unwrap();
+        (
+            req.format.unwrap_or(cfg.send.format),
+            cfg.display.encoding,
+            req.line_ending.unwrap_or(cfg.send.line_ending),
+            cfg.send.echo,
+        )
+    };
     let bytes = match format {
         crate::models::SendFormat::Text => {
-            let mut b = encode_text(&req.data, cfg.display.encoding);
-            let ending = req.line_ending.unwrap_or(cfg.send.line_ending);
-            b = append_line_ending(b, ending);
-            b
+            let b = encode_text(&req.data, encoding);
+            append_line_ending(b, line_ending)
         }
         crate::models::SendFormat::Hex => parse_hex(&req.data)?,
     };
@@ -957,22 +1022,23 @@ fn send_inner_opts(inner: &EngineInner, req: SendRequest, record_history: bool) 
         cfg_mut.save(&inner.config_path)?;
     }
 
-    let cache = inner.render.read().unwrap().clone();
     let started_at = Local::now();
-    let stored = StoredFrame {
-        id: inner.next_frame_id.fetch_add(1, Ordering::Relaxed),
-        direction: Direction::Tx,
-        timestamp: started_at,
-        delta_ms: 0.0,
-        raw: bytes.clone(),
-        system_text: None,
-    };
-    let frame = render_stored_frame(&stored, &cache, &cfg);
-
-    if cfg.send.echo {
-        ingest_frame(inner, Direction::Tx, bytes, started_at);
+    if echo {
+        // 回显路径只渲染一次：ingest 的返回值即发送接口返回的帧
+        ingest_frame(inner, Direction::Tx, bytes, started_at, true)
+            .ok_or_else(|| CoreError::Config("发送内容为空".into()))
+    } else {
+        let cache = inner.render.read().unwrap().clone();
+        let stored = StoredFrame {
+            id: inner.next_frame_id.fetch_add(1, Ordering::Relaxed),
+            direction: Direction::Tx,
+            timestamp: started_at,
+            delta_ms: 0.0,
+            raw: bytes,
+            system_text: None,
+        };
+        Ok(render_stored_frame(&stored, &cache))
     }
-    Ok(frame)
 }
 
 fn record_send_history(cfg: &mut AppConfig, data: &str) {
@@ -1008,7 +1074,8 @@ fn start_timer_inner(
                 if repeat > 0 && count >= repeat {
                     break;
                 }
-                let result = send_inner(&thread_inner, req.clone());
+                // 定时发送不逐次写入发送历史与配置文件，避免高频写盘
+                let result = send_inner_opts(&thread_inner, req.clone(), false);
                 tracing::debug!(count, ok = result.is_ok(), "定时发送一轮");
                 if let Err(e) = result {
                     emit(
@@ -1095,6 +1162,7 @@ fn stop_auto_send_inner(inner: &EngineInner) -> AutoSendStatus {
     let stopped = handle.is_some();
     if let Some(handle) = handle {
         handle.stop.store(true, Ordering::Relaxed);
+        handle.thread.thread().unpark();
         let _ = handle.thread.join();
     }
     let status = auto_send_status_inner(inner);
@@ -1123,8 +1191,8 @@ fn start_auto_send_inner(inner: &Arc<EngineInner>) -> Result<AutoSendStatus> {
         return Err(CoreError::NotConnected);
     }
     let items = inner.config.read().unwrap().auto_send.items.clone();
-    let enabled: Vec<&AutoSendItem> = items
-        .iter()
+    let enabled: Vec<AutoSendItem> = items
+        .into_iter()
         .filter(|i| i.enabled && !i.content.is_empty())
         .collect();
     if enabled.is_empty() {
@@ -1148,22 +1216,24 @@ fn start_auto_send_inner(inner: &Arc<EngineInner>) -> Result<AutoSendStatus> {
     let handle = thread::Builder::new()
         .name("getlog-autosend".into())
         .spawn(move || {
-            let mut next_due: HashMap<String, Instant> = HashMap::new();
+            // 列表在启动后不会变化（修改列表会停止自动发送），直接移动进线程，
+            // 按最近到期时间休眠并由停止操作 unpark 唤醒，避免 5ms 轮询和反复克隆列表。
+            let count = enabled.len();
+            let mut next_due = vec![Instant::now(); count];
+            let mut sent_counts = vec![0u32; count];
             while !thread_stop.load(Ordering::Relaxed) {
-                let items = thread_inner.config.read().unwrap().auto_send.items.clone();
                 let now = Instant::now();
-                for item in items.iter().filter(|i| i.enabled && !i.content.is_empty()) {
-                    let sent = thread_progress
-                        .lock()
-                        .unwrap()
-                        .get(&item.id)
-                        .copied()
-                        .unwrap_or(0);
-                    if item.repeat > 0 && sent >= item.repeat {
+                let mut next_wake: Option<Instant> = None;
+                let mut failed = false;
+                for (idx, item) in enabled.iter().enumerate() {
+                    if item.repeat > 0 && sent_counts[idx] >= item.repeat {
                         continue;
                     }
-                    let due = *next_due.entry(item.id.clone()).or_insert(now);
-                    if now < due {
+                    if next_due[idx] > now {
+                        next_wake = Some(match next_wake {
+                            Some(t) => t.min(next_due[idx]),
+                            None => next_due[idx],
+                        });
                         continue;
                     }
                     let req = SendRequest {
@@ -1173,16 +1243,19 @@ fn start_auto_send_inner(inner: &Arc<EngineInner>) -> Result<AutoSendStatus> {
                     };
                     match send_inner_opts(&thread_inner, req, false) {
                         Ok(_) => {
+                            sent_counts[idx] = sent_counts[idx].saturating_add(1);
                             *thread_progress
                                 .lock()
                                 .unwrap()
                                 .entry(item.id.clone())
                                 .or_insert(0) += 1;
-                            next_due.insert(
-                                item.id.clone(),
-                                Instant::now()
-                                    + Duration::from_millis(item.interval_ms.max(MIN_INTERVAL_MS)),
-                            );
+                            let due = Instant::now()
+                                + Duration::from_millis(item.interval_ms.max(MIN_INTERVAL_MS));
+                            next_due[idx] = due;
+                            next_wake = Some(match next_wake {
+                                Some(t) => t.min(due),
+                                None => due,
+                            });
                         }
                         Err(e) => {
                             emit(
@@ -1192,11 +1265,28 @@ fn start_auto_send_inner(inner: &Arc<EngineInner>) -> Result<AutoSendStatus> {
                                 },
                             );
                             thread_stop.store(true, Ordering::Relaxed);
+                            failed = true;
                             break;
                         }
                     }
                 }
-                thread::sleep(Duration::from_millis(5));
+                if failed || thread_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                match next_wake {
+                    Some(t) => {
+                        let wait = t.saturating_duration_since(Instant::now());
+                        if wait.is_zero() {
+                            thread::yield_now();
+                        } else {
+                            thread::park_timeout(wait);
+                        }
+                    }
+                    None => {
+                        // 所有条目均已完成，等待停止信号
+                        thread::park_timeout(Duration::from_millis(500));
+                    }
+                }
             }
             thread_running.store(false, Ordering::Relaxed);
             emit(
@@ -1363,13 +1453,18 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     if let Some(l) = patch.log { cfg.log = l; }
     if let Some(s) = patch.send { cfg.send = s; }
     if let Some(a) = patch.auto_send { cfg.auto_send = a; }
-    if cfg.log.dir.as_os_str().is_empty() || !is_writable_dir(&cfg.log.dir) {
+    // 仅在目录为空或用户确实更换了目录时才做可写探测，避免每次保存配置都创建/删除探针文件
+    if cfg.log.dir.as_os_str().is_empty()
+        || (cfg.log.dir != old_log.dir && !is_writable_dir(&cfg.log.dir))
+    {
         cfg.log.dir = portable_log_dir();
     }
     cfg.log.enabled = true;
     cfg.log.auto_start_on_connect = true;
     cfg.save(&inner.config_path)?;
     let new_cfg = cfg.clone();
+    // 通知读线程分帧配置已更新（在持有写锁期间递增版本号）
+    inner.config_version.fetch_add(1, Ordering::Release);
     drop(cfg);
     if auto_send_changed {
         emit(inner, EngineEvent::AutoSendChanged { status: auto_send_status_inner(inner) });

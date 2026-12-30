@@ -15,8 +15,8 @@ const SPLITTER_W: f32 = 20.0;
 impl GetLogApp {
     pub fn ui_session(&mut self, ctx: &egui::Context) {
         let pad = WINDOW_PAD as i8;
-        let left_margin = if self.left_collapsed { pad } else { 0 };
-        let right_margin = if self.right_collapsed { pad } else { 0 };
+        let left_margin = if self.left_collapsed || !self.show_left_panel { pad } else { 0 };
+        let right_margin = if self.right_collapsed || !self.show_right_panel { pad } else { 0 };
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(Margin {
                 left: left_margin,
@@ -28,7 +28,9 @@ impl GetLogApp {
                 theme::panel_frame()
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
+                        let avail_w = ui.available_width();
                         ui.set_min_height(ui.available_height());
+                        ui.set_min_width(avail_w);
                         let total_h = ui.available_height();
                         let w = ui.available_width();
 
@@ -301,9 +303,18 @@ impl GetLogApp {
         ui.add_space(3.0);
     }
 
-    /// 右侧统计卡片：未连接 / RX / TX / 速率 / 时间（速率与时间只显示数值）
-    fn header_stats(&mut self, ui: &mut egui::Ui) {
+    /// 状态数字变化时才重新格式化，避免每帧重复分配字符串
+    fn refresh_stats_cache(&mut self) {
         let rate = self.status.rx_rate_bps;
+        let key = (
+            self.status.rx_bytes,
+            self.status.tx_bytes,
+            rate.to_bits(),
+            self.status.duration_secs,
+        );
+        if self.stats_cache.key == Some(key) {
+            return;
+        }
         let (rate_txt, rate_unit) = if rate >= 1024.0 * 1024.0 {
             (format!("{:.1}", rate / (1024.0 * 1024.0)), "MB/s")
         } else if rate >= 1024.0 {
@@ -315,10 +326,27 @@ impl GetLogApp {
         let time_txt = format!("{:02}:{:02}", sec / 60, sec % 60);
         let (rx_txt, rx_unit) = format_bytes(self.status.rx_bytes);
         let (tx_txt, tx_unit) = format_bytes(self.status.tx_bytes);
-        stat_card(ui, None, &time_txt, None, theme::MUTED);
-        stat_card(ui, None, &rate_txt, Some(rate_unit), theme::MUTED);
-        stat_card(ui, Some("TX"), &tx_txt, Some(tx_unit), theme::PRIMARY_DARK);
-        stat_card(ui, Some("RX"), &rx_txt, Some(rx_unit), theme::PRIMARY_DARK);
+        let cache = &mut self.stats_cache;
+        cache.key = Some(key);
+        cache.rate_txt = rate_txt;
+        cache.rate_unit = rate_unit;
+        cache.time_txt = time_txt;
+        cache.rx_txt = rx_txt;
+        cache.rx_unit = rx_unit;
+        cache.tx_txt = tx_txt;
+        cache.tx_unit = tx_unit;
+    }
+
+    /// 右侧统计卡片：未连接 / RX / TX / 速率 / 时间（速率与时间只显示数值）
+    fn header_stats(&mut self, ui: &mut egui::Ui) {
+        self.refresh_stats_cache();
+        {
+            let c = &self.stats_cache;
+            stat_card(ui, None, &c.time_txt, None, theme::MUTED);
+            stat_card(ui, None, &c.rate_txt, Some(c.rate_unit), theme::MUTED);
+            stat_card(ui, Some("TX"), &c.tx_txt, Some(c.tx_unit), theme::PRIMARY_DARK);
+            stat_card(ui, Some("RX"), &c.rx_txt, Some(c.rx_unit), theme::PRIMARY_DARK);
+        }
         ui.add_space(2.0);
         self.connection_pill(ui);
     }
@@ -421,7 +449,7 @@ impl GetLogApp {
             .show_rows(ui, 20.0, frames.len(), |ui, range| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for i in range {
-                    print_row(ui, &frames[i]);
+                    print_row(ui, frames[i].as_ref());
                 }
             });
     }
@@ -504,16 +532,10 @@ impl GetLogApp {
             .show_rows(ui, 22.0, frames.len(), |ui, range| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for i in range {
-                    ana_row(ui, &frames[i]);
+                    ana_row(ui, frames[i].as_ref());
                 }
             });
     }
-}
-
-fn span_byte_offsets(text: &str) -> Vec<usize> {
-    let mut v: Vec<usize> = text.char_indices().map(|(i, _)| i).collect();
-    v.push(text.len());
-    v
 }
 
 fn push_highlighted(job: &mut LayoutJob, text: &str, frame: &LogFrame, base: TextFormat) {
@@ -521,31 +543,30 @@ fn push_highlighted(job: &mut LayoutJob, text: &str, frame: &LogFrame, base: Tex
         job.append(text, 0.0, base);
         return;
     }
-    let offsets = span_byte_offsets(text);
-    let char_len = offsets.len().saturating_sub(1);
-    let byte_at = |ci: usize| offsets[ci.min(char_len)];
     let mut cursor = 0usize;
     for span in &frame.highlights {
-        let start = span.start_char.min(char_len).max(cursor);
-        let end = span.end_char.min(char_len);
+        let start = span.start_byte.min(text.len()).max(cursor);
+        let end = span.end_byte.min(text.len());
         if end <= start {
             continue;
         }
-        if start > cursor {
-            job.append(&text[byte_at(cursor)..byte_at(start)], 0.0, base.clone());
+        if start > cursor && text.is_char_boundary(start) && text.is_char_boundary(cursor) {
+            job.append(&text[cursor..start], 0.0, base.clone());
         }
         let mut fmt = base.clone();
-        if let Some(c) = theme::parse_hex_color(&span.color) {
-            fmt.color = c;
+        if let Some([r, g, b]) = span.color_rgb {
+            fmt.color = Color32::from_rgb(r, g, b);
         }
-        if let Some(c) = theme::parse_hex_color(&span.background) {
-            fmt.background = c;
+        if let Some([r, g, b]) = span.background_rgb {
+            fmt.background = Color32::from_rgb(r, g, b);
         }
-        job.append(&text[byte_at(start)..byte_at(end)], 0.0, fmt);
+        if text.is_char_boundary(start) && text.is_char_boundary(end) {
+            job.append(&text[start..end], 0.0, fmt);
+        }
         cursor = end;
     }
-    if cursor < char_len {
-        job.append(&text[byte_at(cursor)..], 0.0, base);
+    if cursor < text.len() && text.is_char_boundary(cursor) {
+        job.append(&text[cursor..], 0.0, base);
     }
 }
 

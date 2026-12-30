@@ -29,6 +29,8 @@ pub struct AppState {
     pub last_seen: Arc<Mutex<Instant>>,
     /// 空闲退出阈值（秒）；None 表示不启用
     pub idle_exit_secs: Option<u64>,
+    /// 统一序列化后的引擎事件广播：所有 WebSocket 客户端共享同一份文本
+    pub events: tokio::sync::broadcast::Sender<Arc<str>>,
 }
 
 impl AppState {
@@ -165,6 +167,34 @@ pub async fn run_server(
     let actual = listener.local_addr()?;
     on_ready(actual);
     let last_seen = Arc::new(Mutex::new(Instant::now()));
+    // 引擎事件只序列化一次，广播给所有 WebSocket 客户端，避免每个连接重复编码
+    let (events_tx, _) = tokio::sync::broadcast::channel::<Arc<str>>(1024);
+    {
+        let json_tx = events_tx.clone();
+        let engine_events = engine.clone();
+        let mut engine_rx = engine_events.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match engine_rx.recv().await {
+                    Ok(evt) => {
+                        if json_tx.receiver_count() == 0 {
+                            continue;
+                        }
+                        if let Ok(text) = serde_json::to_string(&evt) {
+                            let _ = json_tx.send(Arc::from(text));
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                        if json_tx.receiver_count() > 0 {
+                            let msg = json!({ "type": "lagged", "skipped": skipped });
+                            let _ = json_tx.send(Arc::from(msg.to_string()));
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+    }
     let state = AppState {
         engine,
         token: opts.token,
@@ -172,6 +202,7 @@ pub async fn run_server(
         allow_any_origin: opts.allow_any_origin,
         last_seen: last_seen.clone(),
         idle_exit_secs: opts.idle_exit.map(|d| d.as_secs().max(1)),
+        events: events_tx,
     };
     let router = build_router(state);
     match opts.idle_exit {

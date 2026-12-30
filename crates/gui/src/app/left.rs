@@ -34,8 +34,8 @@ fn style_gray_field(ui: &mut egui::Ui) {
 
 impl GetLogApp {
     pub fn ui_left(&mut self, ctx: &egui::Context) {
-        // 收起后完全隐藏（展开请用顶部「串口」按钮）
-        if self.left_collapsed {
+        // 用户收起或窗口过窄自动让位时完全隐藏
+        if self.left_collapsed || !self.show_left_panel {
             return;
         }
         let screen_w = ctx.screen_rect().width();

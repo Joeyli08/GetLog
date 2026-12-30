@@ -9,7 +9,7 @@ use crate::models::{
 use crate::autosend::AutoSendConfig;
 use crate::preset::PresetCommand;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisplayConfig {
     pub mode: DisplayMode,
     pub encoding: TextEncoding,
@@ -51,7 +51,7 @@ impl Default for DisplayConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FilterConfig {
     pub enabled: bool,
     pub mode: FilterMode,
@@ -72,7 +72,7 @@ impl Default for FilterConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HighlightRule {
     pub id: String,
     /// 规则名称（对应 filter.json 的 name，可为空）
@@ -166,7 +166,7 @@ impl Default for LogConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendConfig {
     pub format: SendFormat,
     pub line_ending: LineEnding,
@@ -303,17 +303,20 @@ pub fn portable_log_dir() -> PathBuf {
         if is_writable_dir(&preferred) {
             return preferred;
         }
-        return portable_temp_dir();
+        portable_temp_dir()
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let candidate = parent.join("logs");
-            if is_writable_dir(&candidate) {
-                return candidate;
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
+                let candidate = parent.join("logs");
+                if is_writable_dir(&candidate) {
+                    return candidate;
+                }
             }
         }
+        portable_temp_dir()
     }
-    portable_temp_dir()
 }
 
 pub(crate) fn is_writable_dir(path: &Path) -> bool {

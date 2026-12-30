@@ -12,7 +12,7 @@ pub async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> 
 async fn handle_socket(mut socket: WebSocket, state: AppState) {
     state.touch();
     let engine = state.engine.clone();
-    let mut rx = engine.subscribe();
+    let mut rx = state.events.subscribe();
 
     let snapshot = json!({
         "type": "snapshot",
@@ -34,9 +34,8 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
         tokio::select! {
             event = rx.recv() => {
                 match event {
-                    Ok(evt) => {
-                        let text = serde_json::to_string(&evt).unwrap_or_default();
-                        if socket.send(Message::Text(text.into())).await.is_err() {
+                    Ok(text) => {
+                        if socket.send(Message::Text(text.to_string().into())).await.is_err() {
                             break;
                         }
                     }

@@ -14,7 +14,8 @@ pub fn run(config_path: Option<PathBuf>) -> Result<(), String> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("GetLog")
         .with_inner_size([1500.0, 930.0])
-        .with_min_inner_size([1080.0, 640.0])
+        // 允许拖到很窄，窄窗口时左右栏自动让位，中栏至少保留「当前会话」标题
+        .with_min_inner_size([260.0, 240.0])
         .with_app_id("GetLog");
     if let Some(icon) = app::app_icon() {
         viewport = viewport.with_icon(icon);
