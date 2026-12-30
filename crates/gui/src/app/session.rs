@@ -107,9 +107,17 @@ impl GetLogApp {
 
     /// 左右停靠：当前会话与日志分析左右分布，中间一条可拖动竖直分割线
     fn session_horizontal(&mut self, ui: &mut egui::Ui, w: f32, total_h: f32) {
-        let content_total = (w - SPLITTER_W - 4.0).max(160.0);
-        let min_ratio = (220.0 / content_total).min(0.45);
-        let max_ratio = 1.0 - min_ratio;
+        const PRINT_MIN_W: f32 = 60.0; // 仅容纳「当前会话」四个字
+        const ANA_MIN_W: f32 = 70.0;
+        let content_total = (w - SPLITTER_W - 4.0).max(1.0);
+        let min_print = PRINT_MIN_W.min(content_total);
+        let max_print = if content_total >= min_print + ANA_MIN_W {
+            content_total - ANA_MIN_W
+        } else {
+            content_total
+        };
+        let min_ratio = (min_print / content_total).min(1.0);
+        let max_ratio = (max_print / content_total).clamp(min_ratio, 1.0);
         self.session_split_x = self.session_split_x.clamp(min_ratio, max_ratio);
         let print_content = content_total * self.session_split_x;
         let print_w = print_content;
@@ -169,7 +177,7 @@ impl GetLogApp {
         delta_sign: f32,
     ) {
         let w = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, SPLITTER_H), Sense::drag());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, SPLITTER_H), Sense::click_and_drag());
         let resp = resp.on_hover_cursor(CursorIcon::ResizeVertical);
         if resp.dragged() {
             self.session_split = ((print_content + delta_sign * resp.drag_delta().y) / content_total)
@@ -201,7 +209,7 @@ impl GetLogApp {
         max_ratio: f32,
         delta_sign: f32,
     ) {
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(SPLITTER_W, total_h), Sense::drag());
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(SPLITTER_W, total_h), Sense::click_and_drag());
         let resp = resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
         if resp.dragged() {
             self.session_split_x = ((print_content + delta_sign * resp.drag_delta().x) / content_total)
@@ -222,14 +230,26 @@ impl GetLogApp {
     }
 
     fn print_header(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
+        if w < 390.0 {
+            // 窄宽度只保留「当前会话」四个字，其余控件隐藏
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("当前会话").size(13.5).strong());
+            });
+            ui.add_space(3.0);
+            return;
+        }
+        let show_extras = w >= 640.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new("当前会话").size(13.5).strong());
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                self.header_toggles(ui);
-                self.header_mode_seg(ui);
-                ui.add_space(4.0);
+                if show_extras {
+                    self.header_toggles(ui);
+                    self.header_mode_seg(ui);
+                    ui.add_space(4.0);
+                }
                 self.header_stats(ui);
             });
         });
@@ -238,21 +258,26 @@ impl GetLogApp {
 
     /// 左右停靠时的两行紧凑标题栏，避免窄宽度下元素互相重叠
     fn print_header_compact(&mut self, ui: &mut egui::Ui) {
+        let w = ui.available_width();
         ui.horizontal(|ui| {
             ui.label(RichText::new("当前会话").size(13.0).strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                self.header_stats(ui);
-            });
+            if w >= 330.0 {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    self.header_stats(ui);
+                });
+            }
         });
-        ui.add_space(2.0);
-        ui.horizontal(|ui| {
-            self.header_mode_seg(ui);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                self.header_toggles(ui);
+        if w >= 190.0 {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                self.header_mode_seg(ui);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    self.header_toggles(ui);
+                });
             });
-        });
+        }
         ui.add_space(3.0);
     }
 
@@ -345,6 +370,14 @@ impl GetLogApp {
 
     fn ana_header(&mut self, ui: &mut egui::Ui, compact: bool) {
         let w = ui.available_width();
+        if w < 220.0 {
+            // 窄宽度只保留「日志分析」标题，避免计数与方向按钮互相重叠
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("日志分析").size(if compact { 12.5 } else { 13.5 }).strong());
+            });
+            ui.add_space(3.0);
+            return;
+        }
         let wide = !compact && w > 460.0;
         let btn_w = if compact { 20.0 } else { 24.0 };
         let btn_h = if compact { 18.0 } else { 20.0 };
@@ -362,7 +395,6 @@ impl GetLogApp {
                 });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = if compact { 2.0 } else { 3.0 };
-                self.pin_button(ui, compact);
                 // 右到左布局中按反序添加，视觉上从左到右为：上 / 下 / 左 / 右
                 for (label, dock, tip) in [
                     ("右", AnaDock::Right, "停靠到当前会话右侧"),
@@ -391,38 +423,6 @@ impl GetLogApp {
             });
         });
         ui.add_space(3.0);
-    }
-
-    /// 图钉按钮：钉住显示 / 取消则折叠隐藏日志分析
-    fn pin_button(&mut self, ui: &mut egui::Ui, compact: bool) -> egui::Response {
-        let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(if compact { 20.0 } else { 24.0 }, if compact { 18.0 } else { 20.0 }),
-            Sense::click(),
-        );
-        let on = self.ana_pinned && !self.ana_collapsed;
-        let col = if on { theme::PRIMARY } else { theme::OUTLINE };
-        let cx = rect.center().x;
-        let cy = rect.center().y;
-        let p = ui.painter();
-        p.line_segment(
-            [egui::pos2(cx - 3.0, cy - 4.0), egui::pos2(cx + 3.0, cy + 4.0)],
-            Stroke::new(2.2_f32, col),
-        );
-        p.circle_filled(egui::pos2(cx - 3.5, cy - 4.5), 3.0, col);
-        p.line_segment(
-            [egui::pos2(cx + 3.0, cy + 3.5), egui::pos2(cx + 5.0, cy + 5.5)],
-            Stroke::new(1.2_f32, col),
-        );
-        if resp.clicked() {
-            self.ana_pinned = !on;
-            self.ana_collapsed = !self.ana_pinned;
-        }
-        resp.on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(if on {
-                "图钉已固定：点击取消并折叠隐藏日志分析"
-            } else {
-                "点击图钉显示并固定日志分析"
-            })
     }
 
     fn ana_body(&mut self, ui: &mut egui::Ui) {

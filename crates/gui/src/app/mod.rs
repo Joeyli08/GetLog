@@ -23,6 +23,14 @@ use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::theme;
 
+/// 左右栏宽度（可拖动两侧分割线调整）
+pub(crate) const LEFT_DEFAULT_WIDTH: f32 = 262.0;
+pub(crate) const LEFT_MIN_WIDTH: f32 = 170.0;
+pub(crate) const RIGHT_DEFAULT_WIDTH: f32 = 404.0;
+pub(crate) const RIGHT_MIN_WIDTH: f32 = 240.0;
+/// 中栏最小宽度：保证「当前会话」四个字完整可见（含中栏左右内边距与左右停靠时的分割条）
+pub(crate) const MIN_CENTER_WIDTH: f32 = 104.0;
+
 /// 日志分析框的停靠位置
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AnaDock {
@@ -51,12 +59,14 @@ pub struct GetLogApp {
     // 界面状态
     pub left_collapsed: bool,
     pub right_collapsed: bool,
+    /// 左栏（串口参数）宽度，可拖动分割线调整
+    pub left_width: f32,
+    /// 右栏（发送接收）宽度，可拖动分割线调整
+    pub right_width: f32,
     /// 日志分析是否收起（收起后完全隐藏，当前会话占满中栏）
     pub ana_collapsed: bool,
     /// 日志分析停靠位置：上 / 下 / 左 / 右
     pub ana_dock: AnaDock,
-    /// 图钉：钉住显示 / 取消则折叠隐藏
-    pub ana_pinned: bool,
     /// 上下停靠时，当前会话在「当前会话 + 日志分析」中占的比例，可拖动分割线调整
     pub session_split: f32,
     /// 左右停靠时，当前会话所占的宽度比例，可拖动分割线调整
@@ -334,9 +344,10 @@ impl GetLogApp {
             auto_status,
             left_collapsed: false,
             right_collapsed: false,
+            left_width: LEFT_DEFAULT_WIDTH,
+            right_width: RIGHT_DEFAULT_WIDTH,
             ana_collapsed: false,
             ana_dock: AnaDock::Bottom,
-            ana_pinned: true,
             session_split: 0.58,
             session_split_x: 0.58,
             acc_preset: true,
@@ -366,6 +377,30 @@ impl GetLogApp {
             logo,
             last_poll: Instant::now(),
             scroll_bottom_pending: false,
+        }
+    }
+
+    /// 左栏允许的最大宽度：给右栏与中栏（至少「当前会话」四字）留出空间
+    pub(crate) fn max_left_width(&self, screen_w: f32) -> f32 {
+        let right = if self.right_collapsed { 0.0 } else { self.right_width };
+        (screen_w - right - MIN_CENTER_WIDTH).max(LEFT_MIN_WIDTH)
+    }
+
+    /// 右栏允许的最大宽度：给左栏与中栏（至少「当前会话」四字）留出空间
+    pub(crate) fn max_right_width(&self, screen_w: f32) -> f32 {
+        let left = if self.left_collapsed { 0.0 } else { self.left_width };
+        (screen_w - left - MIN_CENTER_WIDTH).max(RIGHT_MIN_WIDTH)
+    }
+
+    /// 窗口尺寸变化后收敛左右栏宽度，确保中栏不会被挤到小于「当前会话」标题
+    fn clamp_panel_widths(&mut self, screen_w: f32) {
+        if !self.left_collapsed {
+            let max_w = self.max_left_width(screen_w);
+            self.left_width = self.left_width.clamp(LEFT_MIN_WIDTH, max_w);
+        }
+        if !self.right_collapsed {
+            let max_w = self.max_right_width(screen_w);
+            self.right_width = self.right_width.clamp(RIGHT_MIN_WIDTH, max_w);
         }
     }
 
@@ -723,7 +758,6 @@ impl GetLogApp {
                             }
                             if toolbar_toggle(ui, "分析", !self.ana_collapsed, "显示 / 隐藏「日志分析」框").clicked() {
                                 self.ana_collapsed = !self.ana_collapsed;
-                                self.ana_pinned = !self.ana_collapsed;
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1028,6 +1062,7 @@ impl eframe::App for GetLogApp {
         self.flush_dirty();
 
         self.update_topbar(ctx);
+        self.clamp_panel_widths(ctx.screen_rect().width());
         self.ui_left(ctx);
         self.ui_right(ctx);
         self.ui_session(ctx);

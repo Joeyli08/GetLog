@@ -6,7 +6,7 @@ use egui::{Align, Color32, CursorIcon, Layout, Margin, RichText, Sense, Shape, S
 use getlog_core::autosend::AutoSendItem;
 use getlog_core::config::ConfigPatch;
 
-use super::{FilterDraft, FilterEdit, GetLogApp};
+use super::{FilterDraft, FilterEdit, GetLogApp, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH};
 use crate::theme;
 
 const HEADER_H: f32 = 28.0;
@@ -23,9 +23,12 @@ impl GetLogApp {
         if self.right_collapsed {
             return;
         }
+        let screen_w = ctx.screen_rect().width();
+        self.right_width = self.right_width.clamp(RIGHT_MIN_WIDTH, self.max_right_width(screen_w));
         let panel = egui::SidePanel::right("right_panel")
             .resizable(false)
-            .exact_width(404.0)
+            .exact_width(self.right_width)
+            .show_separator_line(false)
             .frame(egui::Frame::NONE.inner_margin(Margin {
                 left: 0,
                 right: 10,
@@ -142,6 +145,30 @@ impl GetLogApp {
                         },
                     );
                 });
+
+            // 左侧细分隔线：不显示任何按钮，鼠标移到线上即可拖动调整宽度，双击复位
+            let rect = ui.max_rect();
+            let handle = egui::Rect::from_min_max(
+                egui::pos2(rect.left(), rect.top()),
+                egui::pos2(rect.left() + 6.0, rect.bottom()),
+            );
+            let resp = ui
+                .interact(handle, ui.id().with("right_resize"), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::ResizeHorizontal);
+            if resp.dragged() {
+                let max_w = self.max_right_width(screen_w);
+                self.right_width = (self.right_width - resp.drag_delta().x).clamp(RIGHT_MIN_WIDTH, max_w);
+            }
+            if resp.double_clicked() {
+                self.right_width = RIGHT_DEFAULT_WIDTH;
+            }
+            let active = resp.hovered() || resp.dragged();
+            let x = rect.left() + 0.5;
+            ui.painter().line_segment(
+                [egui::pos2(x, rect.top() + 8.0), egui::pos2(x, rect.bottom() - 8.0)],
+                Stroke::new(1.0_f32, if active { theme::PRIMARY } else { theme::LINE }),
+            );
+            resp.on_hover_text("拖动调整「发送接收」栏宽度，双击恢复默认").clicked();
         });
     }
 

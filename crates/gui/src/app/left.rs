@@ -1,10 +1,10 @@
 //! 左栏：串口参数（可收起）
 
-use egui::{Align, Color32, Layout, Margin, RichText, Shape, Stroke};
+use egui::{Align, Color32, CursorIcon, Layout, Margin, RichText, Sense, Shape, Stroke};
 use getlog_core::config::ConfigPatch;
 use getlog_core::models::{DataBits, FlowControl, LineEnding, Parity, SendFormat, StopBits};
 
-use super::GetLogApp;
+use super::{GetLogApp, LEFT_DEFAULT_WIDTH, LEFT_MIN_WIDTH};
 use crate::theme;
 
 impl GetLogApp {
@@ -13,9 +13,12 @@ impl GetLogApp {
         if self.left_collapsed {
             return;
         }
+        let screen_w = ctx.screen_rect().width();
+        self.left_width = self.left_width.clamp(LEFT_MIN_WIDTH, self.max_left_width(screen_w));
         let side = egui::SidePanel::left("left_panel")
             .resizable(false)
-            .exact_width(262.0)
+            .exact_width(self.left_width)
+            .show_separator_line(false)
             .frame(egui::Frame::NONE.inner_margin(Margin {
                 left: 10,
                 right: 0,
@@ -285,6 +288,30 @@ impl GetLogApp {
                         });
                     });
                 });
+
+            // 右侧细分隔线：不显示任何按钮，鼠标移到线上即可拖动调整宽度，双击复位
+            let rect = ui.max_rect();
+            let handle = egui::Rect::from_min_max(
+                egui::pos2(rect.right() - 6.0, rect.top()),
+                egui::pos2(rect.right(), rect.bottom()),
+            );
+            let resp = ui
+                .interact(handle, ui.id().with("left_resize"), Sense::click_and_drag())
+                .on_hover_cursor(CursorIcon::ResizeHorizontal);
+            if resp.dragged() {
+                let max_w = self.max_left_width(screen_w);
+                self.left_width = (self.left_width + resp.drag_delta().x).clamp(LEFT_MIN_WIDTH, max_w);
+            }
+            if resp.double_clicked() {
+                self.left_width = LEFT_DEFAULT_WIDTH;
+            }
+            let active = resp.hovered() || resp.dragged();
+            let x = rect.right() - 0.5;
+            ui.painter().line_segment(
+                [egui::pos2(x, rect.top() + 8.0), egui::pos2(x, rect.bottom() - 8.0)],
+                Stroke::new(1.0_f32, if active { theme::PRIMARY } else { theme::LINE }),
+            );
+            resp.on_hover_text("拖动调整「串口参数」栏宽度，双击恢复默认").clicked();
         });
     }
 }
