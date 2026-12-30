@@ -8,9 +8,17 @@ use getlog_core::models::{Direction, DisplayMode, LogFrame, TimestampFormat};
 use super::{format_bytes, stat_card, AnaDock, GetLogApp, HEADER_ROW_H, WINDOW_PAD};
 use crate::theme;
 
-const HEADER_H: f32 = 30.0;
+/// 标题栏圆角框内边距与下方间距：内容行 28 + 上下各 2 + 间距 4 = 36
+const HEADER_PAD_Y: f32 = 2.0;
+const HEADER_GAP: f32 = 4.0;
+const HEADER_H: f32 = super::HEADER_ROW_H + HEADER_PAD_Y * 2.0 + HEADER_GAP;
 const SPLITTER_H: f32 = 20.0;
 const SPLITTER_W: f32 = 20.0;
+
+/// 「当前会话」「日志分析」标题栏外层的圆角矩形框
+fn session_header_frame() -> egui::Frame {
+    theme::section_frame().inner_margin(Margin::symmetric(8, HEADER_PAD_Y as i8))
+}
 
 impl GetLogApp {
     pub fn ui_session(&mut self, ctx: &egui::Context) {
@@ -235,72 +243,78 @@ impl GetLogApp {
 
     fn print_header(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
-        if w < 390.0 {
-            // 窄宽度只保留「当前会话」四个字，其余控件隐藏
+        session_header_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.set_min_height(super::HEADER_ROW_H);
+            if w < 390.0 {
+                // 窄宽度只保留「当前会话」四个字，其余控件隐藏
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("当前会话").size(13.5).strong());
+                });
+                return;
+            }
+            let show_extras = w >= 640.0;
+            // 标题栏：所有控件都占用「满行高」单元格（文本统一按单元格中心绘制），
+            // 左右两侧的中心线严格一致，不再受控件自身内容高度影响
             ui.horizontal(|ui| {
-                ui.label(RichText::new("当前会话").size(13.5).strong());
-            });
-            ui.add_space(3.0);
-            return;
-        }
-        let show_extras = w >= 640.0;
-        // 标题栏：所有控件都占用「满行高」单元格（文本统一按单元格中心绘制），
-        // 左右两侧的中心线严格一致，不再受控件自身内容高度影响
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let title_g = ui.painter().layout_no_wrap(
-                "当前会话".to_owned(),
-                FontId::proportional(13.5),
-                theme::TEXT,
-            );
-            let (title_cell, _) = ui.allocate_exact_size(
-                egui::vec2(title_g.size().x + 1.0, HEADER_ROW_H),
-                Sense::hover(),
-            );
-            ui.painter().galley(
-                egui::pos2(
-                    title_cell.left(),
-                    title_cell.center().y - title_g.size().y / 2.0,
-                ),
-                title_g,
-                theme::TEXT,
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                if show_extras {
-                    self.header_toggles(ui);
-                    self.header_mode_seg(ui);
-                    ui.add_space(4.0);
-                }
-                self.header_stats(ui);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let title_g = ui.painter().layout_no_wrap(
+                    "当前会话".to_owned(),
+                    FontId::proportional(13.5),
+                    theme::TEXT,
+                );
+                let (title_cell, _) = ui.allocate_exact_size(
+                    egui::vec2(title_g.size().x + 1.0, HEADER_ROW_H),
+                    Sense::hover(),
+                );
+                ui.painter().galley(
+                    egui::pos2(
+                        title_cell.left(),
+                        title_cell.center().y - title_g.size().y / 2.0,
+                    ),
+                    title_g,
+                    theme::TEXT,
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if show_extras {
+                        self.header_toggles(ui);
+                        self.header_mode_seg(ui);
+                        ui.add_space(4.0);
+                    }
+                    self.header_stats(ui);
+                });
             });
         });
-        ui.add_space(2.0);
+        ui.add_space(HEADER_GAP);
     }
 
     /// 左右停靠时的两行紧凑标题栏，避免窄宽度下元素互相重叠
     fn print_header_compact(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("当前会话").size(13.0).strong());
-            if w >= 330.0 {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    self.header_stats(ui);
+        session_header_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("当前会话").size(13.0).strong());
+                if w >= 330.0 {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        self.header_stats(ui);
+                    });
+                }
+            });
+            if w >= 190.0 {
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    self.header_mode_seg(ui);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        self.header_toggles(ui);
+                    });
                 });
             }
         });
-        if w >= 190.0 {
-            ui.add_space(2.0);
-            ui.horizontal(|ui| {
-                self.header_mode_seg(ui);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    self.header_toggles(ui);
-                });
-            });
-        }
-        ui.add_space(3.0);
+        ui.add_space(HEADER_GAP);
     }
 
     /// 状态数字变化时才重新格式化，避免每帧重复分配字符串
@@ -442,12 +456,15 @@ impl GetLogApp {
             return;
         }
         let frames = &self.frames;
+        // 虚拟滚动必须使用与真实行完全一致的行高（字体行高 + 行间距），
+        // 否则拖动分割线改变视口高度时会累积偏移，出现内容跳动、底部留白。
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let row_h = ui.fonts(|f| f.row_height(&theme::font_mono(12.5)));
         egui::ScrollArea::both()
             .id_salt("log_scroll")
             .auto_shrink([false, false])
             .stick_to_bottom(auto_scroll)
-            .show_rows(ui, 20.0, frames.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+            .show_rows(ui, row_h, frames.len(), |ui, range| {
                 for i in range {
                     print_row(ui, frames[i].as_ref());
                 }
@@ -456,59 +473,64 @@ impl GetLogApp {
 
     fn ana_header(&mut self, ui: &mut egui::Ui, compact: bool) {
         let w = ui.available_width();
-        if w < 220.0 {
-            // 窄宽度只保留「日志分析」标题，避免计数与方向按钮互相重叠
+        session_header_frame().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !compact {
+                ui.set_min_height(super::HEADER_ROW_H);
+            }
+            if w < 220.0 {
+                // 窄宽度只保留「日志分析」标题，避免计数与方向按钮互相重叠
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("日志分析").size(if compact { 12.5 } else { 13.5 }).strong());
+                });
+                return;
+            }
+            let wide = !compact && w > 460.0;
+            let btn_w = if compact { 20.0 } else { 24.0 };
+            let btn_h = if compact { 18.0 } else { 20.0 };
+            let font = if compact { 10.0 } else { 10.5 };
             ui.horizontal(|ui| {
                 ui.label(RichText::new("日志分析").size(if compact { 12.5 } else { 13.5 }).strong());
-            });
-            ui.add_space(3.0);
-            return;
-        }
-        let wide = !compact && w > 460.0;
-        let btn_w = if compact { 20.0 } else { 24.0 };
-        let btn_h = if compact { 18.0 } else { 20.0 };
-        let font = if compact { 10.0 } else { 10.5 };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("日志分析").size(if compact { 12.5 } else { 13.5 }).strong());
-            let n = self.ana_frames.len();
-            let (bg, fg) = if n > 0 { (theme::PRIMARY_SOFT, theme::PRIMARY_DARK) } else { (theme::SURFACE_HIGH, theme::MUTED) };
-            egui::Frame::new()
-                .fill(bg)
-                .corner_radius(6)
-                .inner_margin(Margin::symmetric(6, 1))
-                .show(ui, |ui| {
-                    ui.label(RichText::new(n.to_string()).size(11.0).strong().color(fg).monospace());
-                });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = if compact { 2.0 } else { 3.0 };
-                // 右到左布局中按反序添加，视觉上从左到右为：上 / 下 / 左 / 右
-                for (label, dock, tip) in [
-                    ("右", AnaDock::Right, "停靠到当前会话右侧"),
-                    ("左", AnaDock::Left, "停靠到当前会话左侧"),
-                    ("下", AnaDock::Bottom, "停靠到当前会话下方"),
-                    ("上", AnaDock::Top, "停靠到当前会话上方"),
-                ] {
-                    let active = self.ana_dock == dock;
-                    let btn = egui::Button::new(
-                        RichText::new(label)
-                            .size(font)
-                            .strong()
-                            .color(if active { theme::PRIMARY_DARK } else { theme::MUTED }),
-                    )
-                    .fill(if active { theme::PRIMARY_SOFT } else { Color32::TRANSPARENT })
-                    .stroke(if active { Stroke::new(1.0_f32, theme::LINE) } else { Stroke::NONE })
+                let n = self.ana_frames.len();
+                let (bg, fg) = if n > 0 { (theme::PRIMARY_SOFT, theme::PRIMARY_DARK) } else { (theme::SURFACE_HIGH, theme::MUTED) };
+                egui::Frame::new()
+                    .fill(bg)
                     .corner_radius(6)
-                    .min_size(egui::vec2(btn_w, btn_h));
-                    if ui.add(btn).on_hover_text(tip).clicked() {
-                        self.ana_dock = dock;
+                    .inner_margin(Margin::symmetric(6, 1))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(n.to_string()).size(11.0).strong().color(fg).monospace());
+                    });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = if compact { 2.0 } else { 3.0 };
+                    // 右到左布局中按反序添加，视觉上从左到右为：上 / 下 / 左 / 右
+                    for (label, dock, tip) in [
+                        ("右", AnaDock::Right, "停靠到当前会话右侧"),
+                        ("左", AnaDock::Left, "停靠到当前会话左侧"),
+                        ("下", AnaDock::Bottom, "停靠到当前会话下方"),
+                        ("上", AnaDock::Top, "停靠到当前会话上方"),
+                    ] {
+                        let active = self.ana_dock == dock;
+                        let btn = egui::Button::new(
+                            RichText::new(label)
+                                .size(font)
+                                .strong()
+                                .color(if active { theme::PRIMARY_DARK } else { theme::MUTED }),
+                        )
+                        .fill(if active { theme::PRIMARY_SOFT } else { Color32::TRANSPARENT })
+                        .stroke(if active { Stroke::new(1.0_f32, theme::LINE) } else { Stroke::NONE })
+                        .corner_radius(6)
+                        .min_size(egui::vec2(btn_w, btn_h));
+                        if ui.add(btn).on_hover_text(tip).clicked() {
+                            self.ana_dock = dock;
+                        }
                     }
-                }
-                if wide {
-                    ui.label(RichText::new("按过滤器高亮汇总").size(10.5).color(theme::OUTLINE));
-                }
+                    if wide {
+                        ui.label(RichText::new("按过滤器高亮汇总").size(10.5).color(theme::OUTLINE));
+                    }
+                });
             });
         });
-        ui.add_space(3.0);
+        ui.add_space(HEADER_GAP);
     }
 
     fn ana_body(&mut self, ui: &mut egui::Ui) {
@@ -525,12 +547,13 @@ impl GetLogApp {
             return;
         }
         let frames = &self.ana_frames;
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let row_h = ui.fonts(|f| f.row_height(&theme::font_mono(12.5)));
         egui::ScrollArea::both()
             .id_salt("ana_scroll")
             .auto_shrink([false, false])
             .stick_to_bottom(auto_scroll)
-            .show_rows(ui, 22.0, frames.len(), |ui, range| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+            .show_rows(ui, row_h, frames.len(), |ui, range| {
                 for i in range {
                     ana_row(ui, frames[i].as_ref());
                 }

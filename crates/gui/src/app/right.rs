@@ -16,6 +16,12 @@ fn section_frame() -> egui::Frame {
     theme::section_frame()
 }
 
+/// 底部按钮行高度：窄栏放不下时自动换行，预留两行空间
+fn footer_height(avail_width: f32, buttons: usize) -> f32 {
+    let need = buttons as f32 * 38.0 + (buttons.saturating_sub(1)) as f32 * 8.0;
+    if avail_width < need { 58.0 } else { 30.0 }
+}
+
 impl GetLogApp {
     pub fn ui_right(&mut self, ctx: &egui::Context) {
         // 用户收起或窗口过窄自动让位时完全隐藏
@@ -111,6 +117,7 @@ impl GetLogApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             section_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 self.acc_header(ui, 0, "固定指令", self.preset_draft.len().to_string(), "");
                                 if self.acc_preset {
                                     let bh = body_extra(hs[0]);
@@ -125,6 +132,7 @@ impl GetLogApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             section_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 self.acc_header(ui, 1, "自动发送", self.auto_draft.len().to_string(), "");
                                 if self.acc_auto {
                                     let bh = body_extra(hs[1]);
@@ -139,6 +147,7 @@ impl GetLogApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             section_frame().show(ui, |ui| {
+                                ui.set_width(ui.available_width());
                                 self.acc_header(ui, 2, "过滤器", self.filter_draft.len().to_string(), "");
                                 if self.acc_filter {
                                     let bh = body_extra(hs[2]);
@@ -232,7 +241,7 @@ impl GetLogApp {
 
     // ---------- 固定指令 ----------
     fn preset_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        let footer_h = 30.0;
+        let footer_h = footer_height(ui.available_width(), 3);
         let list_h = (height - footer_h).max(20.0);
         let mut send_id: Option<String> = None;
         let mut del_id: Option<String> = None;
@@ -311,7 +320,7 @@ impl GetLogApp {
             });
         let _ = del_id;
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
             ui.spacing_mut().item_spacing.x = 8.0;
             if ui.add(egui::Button::new(RichText::new("添加").size(12.0)).min_size(egui::vec2(0.0, 24.0))).clicked() {
@@ -345,7 +354,7 @@ impl GetLogApp {
 
     // ---------- 自动发送 ----------
     fn auto_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        let footer_h = 30.0;
+        let footer_h = footer_height(ui.available_width(), 5);
         let list_h = (height - footer_h).max(20.0);
         let mut send_id: Option<String> = None;
         let mut edited = false;
@@ -481,7 +490,7 @@ impl GetLogApp {
         }
 
         // 底部按钮行：添加 / 导入 / 导出 + 开始或停止 + 清空
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
             ui.spacing_mut().item_spacing.x = 8.0;
             if ui.add(egui::Button::new(RichText::new("添加").size(12.0)).min_size(egui::vec2(0.0, 24.0))).clicked() {
@@ -535,7 +544,7 @@ impl GetLogApp {
 
     // ---------- 过滤器：每条仅占一行，整体用圆角矩形框分隔，关键词按字色 / 填充色展示 ----------
     fn filter_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        let footer_h = 30.0;
+        let footer_h = footer_height(ui.available_width(), 3);
         let list_h = (height - footer_h).max(20.0);
         let mut edited = false;
         let mut delete_idx: Option<usize> = None;
@@ -562,7 +571,9 @@ impl GetLogApp {
                                     if ui.checkbox(&mut r.enabled, "").changed() {
                                         edited = true;
                                     }
-                                    let name_w = 78.0_f32.min((ui.available_width() - 130.0).max(46.0));
+                                    // 行内固定留给勾选框、删除按钮与间距的宽度，避免窄栏时把圆角框撑出边界
+                                    let row_w = ui.available_width();
+                                    let name_w = (row_w * 0.30).clamp(40.0, 78.0);
                                     if ui
                                         .add_sized(
                                             [name_w, 24.0],
@@ -580,8 +591,8 @@ impl GetLogApp {
                                     let fg = theme::parse_hex_color(&r.color).unwrap_or(theme::TEXT);
                                     let bg = theme::parse_hex_color(&r.background).unwrap_or(theme::SURFACE_HIGH);
                                     let galley = ui.painter().layout_no_wrap(kw.to_string(), theme::font_mono(11.5), fg);
-                                    let max_kw_w = (ui.available_width() - 24.0).max(40.0);
-                                    let kw_w = (galley.size().x + 14.0).clamp(48.0, max_kw_w);
+                                    let max_kw_w = (row_w - 18.0 - name_w - 18.0 - 15.0).max(40.0);
+                                    let kw_w = (galley.size().x + 14.0).clamp(40.0, max_kw_w);
                                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(kw_w, 24.0), Sense::click());
                                     let p = ui.painter().with_clip_rect(rect);
                                     p.rect_filled(rect, 6.0, bg);
@@ -632,7 +643,7 @@ impl GetLogApp {
             self.filter_dirty_at = Some(Instant::now());
         }
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
             ui.spacing_mut().item_spacing.x = 8.0;
             if ui.add(egui::Button::new(RichText::new("添加").size(12.0)).min_size(egui::vec2(0.0, 24.0))).clicked() {

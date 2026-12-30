@@ -842,7 +842,7 @@ impl GetLogApp {
 
     fn update_topbar(&mut self, ctx: &egui::Context) {
         let mut action: Option<TopAction> = None;
-        // 顶部：图标 + 文件 / 设置 / 串口 / 收发 / 分析 + 右侧 清屏 / 导出 / 录制
+        // 顶部：图标 + 文件 / 设置 / 串口 / 分析 / 收发 + 右侧 清屏 / 导出 / 录制
         egui::TopBottomPanel::top("topbar")
             .show_separator_line(false)
             .frame(egui::Frame::NONE.inner_margin(egui::Margin {
@@ -907,11 +907,11 @@ impl GetLogApp {
                             if toolbar_toggle(ui, "串口", !self.left_collapsed, "显示 / 隐藏「串口参数」栏").clicked() {
                                 self.left_collapsed = !self.left_collapsed;
                             }
-                            if toolbar_toggle(ui, "收发", !self.right_collapsed, "显示 / 隐藏「发送接收」栏").clicked() {
-                                self.right_collapsed = !self.right_collapsed;
-                            }
                             if toolbar_toggle(ui, "分析", !self.ana_collapsed, "显示 / 隐藏「日志分析」框").clicked() {
                                 self.ana_collapsed = !self.ana_collapsed;
+                            }
+                            if toolbar_toggle(ui, "收发", !self.right_collapsed, "显示 / 隐藏「发送接收」栏").clicked() {
+                                self.right_collapsed = !self.right_collapsed;
                             }
 
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
