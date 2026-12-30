@@ -34,7 +34,7 @@ GetLog 是一个用 Rust 编写的串口调试与日志记录工具，操作习�
 
 ### 直接运行（Windows 便携版）
 
-1. 解压 `GetLog-1.0.0-windows-x64.zip` 到任意可写目录；
+1. 解压 `GetLog-1.0.0-portable-windows-x64.zip` 到任意可写目录；
 2. 双击 `GetLog.exe`，打开原生窗口即可使用，不弹命令行黑框、不需要浏览器；
 3. 目录内附带 `config/config.json` 默认配置、`使用说明.txt` 与 `示例/` 导入样例。
 
