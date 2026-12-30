@@ -5,10 +5,11 @@ use egui::{Align, Color32, CursorIcon, FontId, Layout, Margin, RichText, Sense, 
 use getlog_core::config::ConfigPatch;
 use getlog_core::models::{Direction, DisplayMode, LogFrame, TimestampFormat};
 
-use super::{stat_card, toggle_switch, AnaDock, GetLogApp, WINDOW_PAD};
+use super::{stat_card, AnaDock, GetLogApp, WINDOW_PAD};
 use crate::theme;
 
 const HEADER_H: f32 = 30.0;
+const HEADER_ROW_H: f32 = 26.0;
 const SPLITTER_H: f32 = 20.0;
 const SPLITTER_W: f32 = 20.0;
 
@@ -242,11 +243,18 @@ impl GetLogApp {
             return;
         }
         let show_extras = w >= 640.0;
-        // 统一标题栏行高，使未连接、统计卡片、文本/HEX、开关等控件中心线对齐
-        ui.spacing_mut().interact_size.y = 28.0;
+        // 标题栏：左右两组都使用统一行高 26 的单元格，控件中心线保持在同一水平
         ui.horizontal(|ui| {
-            ui.label(RichText::new("当前会话").size(13.5).strong());
-
+            let title_w = ui
+                .painter()
+                .layout_no_wrap("当前会话".to_owned(), FontId::proportional(13.5), theme::TEXT)
+                .size()
+                .x
+                + 1.0;
+            ui.add_sized(
+                [title_w, HEADER_ROW_H],
+                egui::Label::new(RichText::new("当前会话").size(13.5).strong()),
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if show_extras {
@@ -302,23 +310,23 @@ impl GetLogApp {
         self.connection_pill(ui);
     }
 
-    /// 时间戳与自动滚动开关
+    /// 时间戳与自动滚动开关（开关与文字都使用统一行高，保证与左侧统计卡片中心线对齐）
     fn header_toggles(&mut self, ui: &mut egui::Ui) {
         let mut auto_scroll = self.config.display.auto_scroll;
-        if toggle_switch(ui, &mut auto_scroll) {
+        if header_toggle(ui, &mut auto_scroll) {
             let mut d = self.config.display.clone();
             d.auto_scroll = auto_scroll;
             self.apply_patch(ConfigPatch { display: Some(d), ..Default::default() });
         }
-        ui.label(RichText::new("自动滚动").size(11.5).color(theme::MUTED));
+        header_label(ui, "自动滚动");
 
         let mut show_ts = self.config.display.timestamp_format != TimestampFormat::None;
-        if toggle_switch(ui, &mut show_ts) {
+        if header_toggle(ui, &mut show_ts) {
             let mut d = self.config.display.clone();
             d.timestamp_format = if show_ts { TimestampFormat::DateTimeMs } else { TimestampFormat::None };
             self.apply_patch(ConfigPatch { display: Some(d), ..Default::default() });
         }
-        ui.label(RichText::new("时间戳").size(11.5).color(theme::MUTED));
+        header_label(ui, "时间戳");
     }
 
     /// 文本 / HEX 显示模式分段按钮
@@ -330,9 +338,8 @@ impl GetLogApp {
             )
             .fill(if active { Color32::WHITE } else { Color32::TRANSPARENT })
             .stroke(if active { Stroke::new(1.0_f32, theme::LINE) } else { Stroke::NONE })
-            .corner_radius(6)
-            .min_size(egui::vec2(36.0, 22.0));
-            ui.add(btn).clicked()
+            .corner_radius(6);
+            ui.add_sized([38.0, HEADER_ROW_H], btn).clicked()
         };
         if seg(ui, "HEX", is_hex) && !is_hex {
             let mut d = self.config.display.clone();
@@ -567,4 +574,34 @@ fn ana_row(ui: &mut egui::Ui, f: &LogFrame) {
     }
     push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEXT));
     ui.add(egui::Label::new(job).selectable(true));
+}
+
+/// 标题栏小标签：固定 26px 行高并垂直居中
+fn header_label(ui: &mut egui::Ui, text: &str) {
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), theme::MUTED)
+        .size()
+        .x
+        + 1.0;
+    ui.add_sized(
+        [w, HEADER_ROW_H],
+        egui::Label::new(RichText::new(text).size(11.5).color(theme::MUTED)),
+    );
+}
+
+/// 标题栏开关：点击区域与标签同高（26px），开关本体的 32×18 轨道在单元格内垂直居中
+fn header_toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, HEADER_ROW_H), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+    }
+    let track = egui::Rect::from_center_size(rect.center(), egui::vec2(32.0, 18.0));
+    let painter = ui.painter();
+    let bg = if *on { theme::PRIMARY } else { Color32::from_rgb(0xC7, 0xD7, 0xE8) };
+    painter.rect_filled(track, 9.0, bg);
+    let r = 7.0;
+    let cx = if *on { track.right() - r - 2.0 } else { track.left() + r + 2.0 };
+    painter.circle_filled(egui::pos2(cx, track.center().y), r, Color32::WHITE);
+    response.clicked()
 }

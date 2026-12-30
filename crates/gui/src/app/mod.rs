@@ -165,6 +165,7 @@ pub struct SettingsDraft {
     pub filter_regex: bool,
     pub log_timestamp: bool,
     pub log_tx: bool,
+    pub log_save_filtered: bool,
     pub log_split_enabled: bool,
     pub log_split_mode: LogSplitMode,
     pub log_split_size_mb: u32,
@@ -184,6 +185,7 @@ impl SettingsDraft {
             filter_regex: c.filter.regex,
             log_timestamp: c.log.timestamp_each_line,
             log_tx: c.log.include_tx,
+            log_save_filtered: c.log.save_filtered,
             log_split_enabled: c.log.split_enabled,
             log_split_mode: c.log.split_mode,
             log_split_size_mb: c.log.max_file_size_mb.clamp(1, 4096) as u32,
@@ -1209,18 +1211,3 @@ pub fn app_icon() -> Option<egui::IconData> {
     })
 }
 
-/// 开关控件
-pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
-    let size = egui::vec2(32.0, 18.0);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
-    if response.clicked() {
-        *on = !*on;
-    }
-    let painter = ui.painter();
-    let bg = if *on { theme::PRIMARY } else { Color32::from_rgb(0xC7, 0xD7, 0xE8) };
-    painter.rect_filled(rect, 9.0, bg);
-    let r = 7.0;
-    let cx = if *on { rect.right() - r - 2.0 } else { rect.left() + r + 2.0 };
-    painter.circle_filled(egui::pos2(cx, rect.center().y), r, Color32::WHITE);
-    response.clicked()
-}

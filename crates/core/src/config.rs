@@ -119,6 +119,9 @@ pub struct LogConfig {
     pub timestamp_each_line: bool,
     pub format: LogFormat,
     pub include_tx: bool,
+    /// 是否同时把日志分析（命中高亮规则）的内容写入 `<日志文件名>(filter).log`
+    #[serde(default)]
+    pub save_filtered: bool,
     pub append: bool,
     /// 按大小分包时的单文件上限（MiB），默认 50 MiB
     pub max_file_size_mb: u64,
@@ -150,7 +153,9 @@ impl Default for LogConfig {
             filename_pattern: "%PORT_%Y-%m-%d_%H-%M-%S.log".into(),
             timestamp_each_line: true,
             format: LogFormat::Text,
-            include_tx: false,
+            // 默认同时记录发送内容
+            include_tx: true,
+            save_filtered: false,
             append: true,
             max_file_size_mb: 50,
             split_enabled: true,
@@ -370,30 +375,37 @@ pub fn legacy_config_paths() -> Vec<PathBuf> {
 impl AppConfig {
     pub fn load_or_default(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<Self>(&text) {
-                Ok(mut cfg) => {
-                    // 新增字段在旧配置文件中缺失时补齐默认值
-                    let def = Self::default();
-                    if cfg.display.max_history_frames == 0 {
-                        cfg.display.max_history_frames = def.display.max_history_frames;
+            Ok(text) => {
+                // 旧版本配置文件没有 save_filtered 字段：升级后 TX 默认也写入日志
+                let legacy_without_filter_file = !text.contains("\"save_filtered\"");
+                match serde_json::from_str::<Self>(&text) {
+                    Ok(mut cfg) => {
+                        if legacy_without_filter_file {
+                            cfg.log.include_tx = true;
+                        }
+                        // 新增字段在旧配置文件中缺失时补齐默认值
+                        let def = Self::default();
+                        if cfg.display.max_history_frames == 0 {
+                            cfg.display.max_history_frames = def.display.max_history_frames;
+                        }
+                        if cfg.display.hex_bytes_per_line == 0 {
+                            cfg.display.hex_bytes_per_line = def.display.hex_bytes_per_line;
+                        }
+                        if cfg.port.timeout_ms == 0 {
+                            cfg.port.timeout_ms = def.port.timeout_ms;
+                        }
+                        if cfg.log.dir.as_os_str().is_empty() {
+                            cfg.log.dir = portable_log_dir();
+                        }
+                        // 旧版默认模板迁移为「端口_年-月-日_时-分-秒.log」，如 COM7_2026-12-30_08-36-25.log
+                        if cfg.log.filename_pattern == "GetLog_%Y%m%d_%H%M%S_%PORT.log" {
+                            cfg.log.filename_pattern = def.log.filename_pattern.clone();
+                        }
+                        cfg
                     }
-                    if cfg.display.hex_bytes_per_line == 0 {
-                        cfg.display.hex_bytes_per_line = def.display.hex_bytes_per_line;
-                    }
-                    if cfg.port.timeout_ms == 0 {
-                        cfg.port.timeout_ms = def.port.timeout_ms;
-                    }
-                    if cfg.log.dir.as_os_str().is_empty() {
-                        cfg.log.dir = portable_log_dir();
-                    }
-                    // 旧版默认模板迁移为「端口_年-月-日_时-分-秒.log」，如 COM7_2026-12-30_08-36-25.log
-                    if cfg.log.filename_pattern == "GetLog_%Y%m%d_%H%M%S_%PORT.log" {
-                        cfg.log.filename_pattern = def.log.filename_pattern.clone();
-                    }
-                    cfg
+                    Err(_) => Self::default_with_dirs(),
                 }
-                Err(_) => Self::default_with_dirs(),
-            },
+            }
             Err(_) => Self::default_with_dirs(),
         }
     }
@@ -425,4 +437,45 @@ pub struct ConfigPatch {
     pub log: Option<LogConfig>,
     pub send: Option<SendConfig>,
     pub auto_send: Option<AutoSendConfig>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unique_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("getlog_cfg_{}_{}", tag, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn legacy_config_without_save_filtered_enables_tx_logging() {
+        let dir = unique_dir("legacy");
+        let path = dir.join("config.json");
+        let mut old = AppConfig::default();
+        old.log.include_tx = false;
+        let mut value = serde_json::to_value(&old).unwrap();
+        value["log"].as_object_mut().unwrap().remove("save_filtered");
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+        let loaded = AppConfig::load_or_default(&path);
+        assert!(loaded.log.include_tx, "旧配置升级后默认记录 TX");
+        assert!(!loaded.log.save_filtered, "默认不额外保存过滤文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_tx_choice_is_preserved_after_upgrade() {
+        let dir = unique_dir("explicit");
+        let path = dir.join("config.json");
+        let mut cfg = AppConfig::default();
+        cfg.log.include_tx = false;
+        cfg.save(&path).unwrap();
+
+        let loaded = AppConfig::load_or_default(&path);
+        assert!(!loaded.log.include_tx, "新配置里显式关闭 TX 应保持关闭");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

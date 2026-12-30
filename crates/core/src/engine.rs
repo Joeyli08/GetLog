@@ -710,8 +710,11 @@ fn ingest_frame(
         } else {
             log_frame.hex = format_hex(&raw, true);
         }
+        // 与界面「日志分析」一致：命中高亮规则且会显示在当前会话中的帧
+        let analyzed = (direction == Direction::Rx || cfg.display.show_echo)
+            && !frame.highlights.is_empty();
         if let Some(writer) = inner.log.lock().unwrap().as_mut() {
-            if let Err(e) = writer.write_frame(&log_frame, now) {
+            if let Err(e) = writer.write_frame_analyzed(&log_frame, now, analyzed) {
                 emit(inner, EngineEvent::Error { message: format!("写入日志失败: {}", e) });
             }
         }
@@ -1279,6 +1282,8 @@ fn start_recording_inner(inner: &EngineInner) -> Result<LogStatus> {
         .unwrap_or_else(|| "noport".into());
     let mut cfg = inner.config.read().unwrap().log.clone();
     cfg.dir = portable_temp_dir();
+    // 录制文件保持单一文件，不额外生成 (filter).log
+    cfg.save_filtered = false;
     let mut writer = match LogWriter::open_with_prefix(&cfg, &port_name, "REC_") {
         Ok(w) => w,
         Err(e) => {

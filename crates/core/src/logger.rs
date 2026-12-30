@@ -14,6 +14,9 @@ pub struct LogWriter {
     path: PathBuf,
     /// 本次打开串口时的初始文件名（不含序号），分包时在其后加 `(1)`、`(2)`…
     base_path: PathBuf,
+    /// 过滤文件（日志分析内容）写入器：`<主日志文件名>(filter).log`
+    filter_file: Option<BufWriter<File>>,
+    filter_path: Option<PathBuf>,
     dir: PathBuf,
     config: LogConfig,
     bytes_written: u64,
@@ -43,10 +46,19 @@ impl LogWriter {
         let path = unique_new_path(&base_path)?;
 
         let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let (filter_file, filter_path) = if config.save_filtered {
+            let fp = unique_new_path(&filter_path_for(&path))?;
+            let ff = OpenOptions::new().create(true).append(true).open(&fp)?;
+            (Some(BufWriter::new(ff)), Some(fp))
+        } else {
+            (None, None)
+        };
         Ok(Self {
             file: BufWriter::new(file),
             path,
             base_path,
+            filter_file,
+            filter_path,
             dir,
             config: config.clone(),
             bytes_written: 0,
@@ -56,12 +68,20 @@ impl LogWriter {
     }
 
     pub fn write_frame(&mut self, frame: &LogFrame, now: DateTime<Local>) -> Result<()> {
-        let before = self.bytes_written;
+        self.write_frame_analyzed(frame, now, false)
+    }
+
+    /// 写入一帧日志；`analyzed` 为 true 时同时把该行写入过滤文件
+    /// `<主日志文件名>(filter).log`（对应界面「日志分析」框中出现的内容）
+    pub fn write_frame_analyzed(
+        &mut self,
+        frame: &LogFrame,
+        now: DateTime<Local>,
+        analyzed: bool,
+    ) -> Result<()> {
+        let mut out: Vec<u8> = Vec::new();
         match self.config.format {
-            LogFormat::Raw => {
-                self.file.write_all(&frame.raw)?;
-                self.bytes_written = self.bytes_written.saturating_add(frame.raw.len() as u64);
-            }
+            LogFormat::Raw => out.extend_from_slice(&frame.raw),
             LogFormat::Text | LogFormat::Hex => {
                 let content = match self.config.format {
                     LogFormat::Text => frame.text.as_str(),
@@ -72,15 +92,13 @@ impl LogWriter {
                 if lines.is_empty() {
                     return Ok(());
                 }
+                let prefix = format!("[{}] ", now.format("%Y-%m-%d %H:%M:%S%.3f"));
                 for line in lines {
                     let body = line.trim_end_matches(['\r', '\n']);
                     if self.config.timestamp_each_line {
-                        let prefix = format!("[{}] ", now.format("%Y-%m-%d %H:%M:%S%.3f"));
-                        self.file.write_all(prefix.as_bytes())?;
-                        self.bytes_written = self.bytes_written.saturating_add(prefix.len() as u64);
+                        out.extend_from_slice(prefix.as_bytes());
                     }
-                    self.file.write_all(body.as_bytes())?;
-                    self.bytes_written = self.bytes_written.saturating_add(body.len() as u64);
+                    out.extend_from_slice(body.as_bytes());
                     let ending = if line.ends_with("\r\n") {
                         "\r\n"
                     } else if line.ends_with('\n') {
@@ -90,14 +108,22 @@ impl LogWriter {
                     } else {
                         "\n"
                     };
-                    self.file.write_all(ending.as_bytes())?;
-                    self.bytes_written = self.bytes_written.saturating_add(ending.len() as u64);
+                    out.extend_from_slice(ending.as_bytes());
+                }
+            }
+        }
+        if !out.is_empty() {
+            self.file.write_all(&out)?;
+            self.bytes_written = self.bytes_written.saturating_add(out.len() as u64);
+            if analyzed {
+                if let Some(ff) = self.filter_file.as_mut() {
+                    ff.write_all(&out)?;
+                    ff.flush()?;
                 }
             }
         }
         self.file.flush()?;
         self.frames_written = self.frames_written.saturating_add(1);
-        let _ = before;
 
         if self.should_split(now) {
             self.rotate(now)?;
@@ -126,6 +152,11 @@ impl LogWriter {
         &self.path
     }
 
+    /// 过滤文件路径（仅开启「同时保存过滤文件」时存在）
+    pub fn filter_path(&self) -> Option<&Path> {
+        self.filter_path.as_deref()
+    }
+
     pub fn dir(&self) -> &Path {
         &self.dir
     }
@@ -151,6 +182,14 @@ impl LogWriter {
         let file = OpenOptions::new().create(true).append(true).open(&next)?;
         self.file = BufWriter::new(file);
         self.path = next;
+        // 过滤文件跟随主日志同步分包：`<新日志文件名>(filter).log`
+        if let Some(mut ff) = self.filter_file.take() {
+            let _ = ff.flush();
+            let fp = unique_new_path(&filter_path_for(&self.path))?;
+            let f = OpenOptions::new().create(true).append(true).open(&fp)?;
+            self.filter_file = Some(BufWriter::new(f));
+            self.filter_path = Some(fp);
+        }
         self.bytes_written = 0;
         self.split_start = now;
         Ok(())
@@ -170,6 +209,15 @@ pub fn empty_status(config: &LogConfig) -> LogStatus {
             config.dir.to_string_lossy().into_owned()
         },
     }
+}
+
+/// 与主日志同名的过滤文件路径：`COM7_...log` → `COM7_...(filter).log`
+fn filter_path_for(log_path: &Path) -> PathBuf {
+    let stem = log_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("GetLog");
+    log_path.with_file_name(format!("{}(filter).log", stem))
 }
 
 /// 日志文件名统一以 `.log` 结尾：模板里带了 `.txt` 等其他后缀会被替换，没有后缀则自动补上
@@ -376,6 +424,64 @@ mod tests {
         assert_eq!(second.file_name().unwrap().to_string_lossy(), "COM7_time(1).log");
         writer.write_frame(&frame, now + chrono::Duration::minutes(3)).expect("write 4");
         assert_eq!(writer.path().file_name().unwrap().to_string_lossy(), "COM7_time(2).log");
+        drop(writer);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filter_file_only_contains_analyzed_lines() {
+        let dir = std::env::temp_dir().join(format!("getlog_filter_file_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = LogConfig {
+            dir: dir.clone(),
+            filename_pattern: "COM7_filter.log".into(),
+            timestamp_each_line: false,
+            save_filtered: true,
+            split_enabled: false,
+            ..Default::default()
+        };
+        let mut writer = LogWriter::open(&cfg, "COM7").expect("open");
+        let main = writer.path().to_path_buf();
+        let filter = writer
+            .filter_path()
+            .map(|p| p.to_path_buf())
+            .expect("filter file path");
+        assert_eq!(
+            filter.file_name().unwrap().to_string_lossy(),
+            "COM7_filter(filter).log"
+        );
+
+        writer
+            .write_frame_analyzed(&test_frame(b"ERROR x\n"), Local::now(), true)
+            .expect("write analyzed");
+        writer
+            .write_frame_analyzed(&test_frame(b"info y\n"), Local::now(), false)
+            .expect("write plain");
+        drop(writer);
+
+        let main_text = std::fs::read_to_string(&main).unwrap();
+        let filter_text = std::fs::read_to_string(&filter).unwrap();
+        assert!(main_text.contains("ERROR x") && main_text.contains("info y"));
+        assert!(filter_text.contains("ERROR x"));
+        assert!(!filter_text.contains("info y"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filter_file_is_absent_when_disabled() {
+        let dir = std::env::temp_dir().join(format!("getlog_filter_off_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = LogConfig {
+            dir: dir.clone(),
+            filename_pattern: "COM7_plain.log".into(),
+            save_filtered: false,
+            split_enabled: false,
+            ..Default::default()
+        };
+        let writer = LogWriter::open(&cfg, "COM7").expect("open");
+        assert!(writer.filter_path().is_none());
+        let filter = dir.join("COM7_plain(filter).log");
+        assert!(!filter.exists());
         drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
     }

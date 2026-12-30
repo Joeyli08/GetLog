@@ -48,7 +48,7 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(540.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_pos(centered_pos(ctx, 540.0, 610.0))
             .show(ctx, |ui| {
                 ui.set_width(520.0);
                 ui.horizontal(|ui| {
@@ -197,6 +197,14 @@ impl GetLogApp {
                     ui.checkbox(&mut self.settings.log_timestamp, "日志每行加时间戳");
                     ui.checkbox(&mut self.settings.log_tx, "日志包含发送内容");
                 });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.settings.log_save_filtered, "同时保存过滤文件");
+                    ui.label(
+                        RichText::new("开启后「日志分析」内容另存为 <日志文件名>(filter).log")
+                            .size(10.5)
+                            .color(theme::MUTED),
+                    );
+                });
 
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -267,6 +275,7 @@ impl GetLogApp {
                         },
                         timestamp_each_line: self.settings.log_timestamp,
                         include_tx: self.settings.log_tx,
+                        save_filtered: self.settings.log_save_filtered,
                         split_enabled: self.settings.log_split_enabled,
                         split_mode: self.settings.log_split_mode,
                         max_file_size_mb: self.settings.log_split_size_mb.max(1) as u64,
@@ -340,7 +349,7 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(560.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_pos(centered_pos(ctx, 560.0, 400.0))
             .show(ctx, |ui| {
                 ui.set_width(540.0);
                 ui.label(
@@ -487,7 +496,7 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(420.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_pos(centered_pos(ctx, 420.0, 380.0))
             .show(ctx, |ui| {
                 ui.set_width(400.0);
                 ui.vertical_centered(|ui| {
@@ -583,7 +592,7 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(430.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_pos(centered_pos(ctx, 430.0, 330.0))
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(RichText::new("名称").size(11.5).strong().color(theme::MUTED));
@@ -673,7 +682,7 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(420.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_pos(centered_pos(ctx, 420.0, 300.0))
             .show(ctx, |ui| {
                 ui.set_width(410.0);
                 ui.label(RichText::new("名称").size(11.5).strong().color(theme::MUTED));
@@ -762,44 +771,60 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(510.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_pos(centered_pos(ctx, 510.0, 520.0))
             .show(ctx, |ui| {
                 ui.set_width(490.0);
-                ui.label(RichText::new("关键词").size(11.5).strong().color(theme::MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(&mut edit.draft.keyword)
-                        .hint_text("要匹配并高亮的文本")
-                        .desired_width(f32::INFINITY)
-                        .font(theme::font_mono(12.5)),
-                );
-                ui.add_space(8.0);
-                color_picker_section(ui, &mut edit.draft.color, "字色", ColorTarget::Text, &mut open_custom);
-                ui.add_space(8.0);
-                color_picker_section(ui, &mut edit.draft.background, "填充色", ColorTarget::Fill, &mut open_custom);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("匹配方式").size(11.5).strong().color(theme::MUTED));
-                    ui.checkbox(&mut edit.draft.regex, "正则");
-                    ui.checkbox(&mut edit.draft.case_sensitive, "区分大小写");
+                // 关键词
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("关键词").size(11.5).strong().color(theme::MUTED));
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut edit.draft.keyword)
+                            .hint_text("要匹配并高亮的文本")
+                            .desired_width(f32::INFINITY)
+                            .font(theme::font_mono(12.5)),
+                    );
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("预览").size(11.5).strong().color(theme::MUTED));
-                let fg = theme::parse_hex_color(&edit.draft.color).unwrap_or(theme::TEXT);
-                let bg = theme::parse_hex_color(&edit.draft.background).unwrap_or(Color32::TRANSPARENT);
-                let kw_txt = if edit.draft.keyword.is_empty() {
-                    "关键词预览".to_string()
-                } else {
-                    edit.draft.keyword.clone()
-                };
-                ui.horizontal(|ui| {
-                    egui::Frame::new()
-                        .fill(bg)
-                        .corner_radius(6)
-                        .inner_margin(Margin::symmetric(9, 4))
-                        .stroke(Stroke::new(1.0_f32, theme::LINE))
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(kw_txt).size(12.0).color(fg).monospace());
-                        });
+                // 字色：标题 + 色块 + 其他颜色
+                color_picker_section(ui, &mut edit.draft.color, "字色", ColorTarget::Text, &mut open_custom);
+                ui.add_space(8.0);
+                // 填充色：标题 + 色块 + 其他颜色
+                color_picker_section(ui, &mut edit.draft.background, "填充色", ColorTarget::Fill, &mut open_custom);
+                ui.add_space(8.0);
+                // 匹配方式
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("匹配方式").size(11.5).strong().color(theme::MUTED));
+                        ui.checkbox(&mut edit.draft.regex, "正则");
+                        ui.checkbox(&mut edit.draft.case_sensitive, "区分大小写");
+                    });
+                });
+                ui.add_space(8.0);
+                // 预览
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new("预览").size(11.5).strong().color(theme::MUTED));
+                    ui.add_space(4.0);
+                    let fg = theme::parse_hex_color(&edit.draft.color).unwrap_or(theme::TEXT);
+                    let bg = theme::parse_hex_color(&edit.draft.background).unwrap_or(Color32::TRANSPARENT);
+                    let kw_txt = if edit.draft.keyword.is_empty() {
+                        "关键词预览".to_string()
+                    } else {
+                        edit.draft.keyword.clone()
+                    };
+                    ui.horizontal(|ui| {
+                        egui::Frame::new()
+                            .fill(bg)
+                            .corner_radius(6)
+                            .inner_margin(Margin::symmetric(9, 4))
+                            .stroke(Stroke::new(1.0_f32, theme::LINE))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new(kw_txt).size(12.0).color(fg).monospace());
+                            });
+                    });
                 });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -895,7 +920,7 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(500.0)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_pos(centered_pos(ctx, 500.0, 250.0))
             .show(ctx, |ui| {
                 ui.set_width(480.0);
                 ui.label(
@@ -1013,71 +1038,76 @@ fn color_picker_section(
     open_custom: &mut Option<ColorTarget>,
 ) {
     let current = theme::parse_hex_color(value).unwrap_or(Color32::TRANSPARENT);
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(label).size(12.0).strong().color(theme::TEXT));
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 18.0), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(rect, 4.0, current);
-        p.rect_stroke(
-            rect,
-            4.0,
-            Stroke::new(1.0_f32, theme::LINE),
-            egui::StrokeKind::Inside,
-        );
-        let hex_txt = if value.trim().is_empty() {
-            "无".to_string()
-        } else {
-            value.trim().to_uppercase()
-        };
-        ui.label(RichText::new(hex_txt).size(11.0).monospace().color(theme::MUTED));
-    });
-    ui.add_space(3.0);
-    ui.label(RichText::new("标准色").size(10.5).color(theme::MUTED));
-    ui.add_space(1.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        for c in theme::PRESET_COLORS {
-            let rgb = theme::hex_to_rgb(c, [0, 0, 0]);
-            let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-            let selected = value.trim().eq_ignore_ascii_case(c);
-            let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 22.0), Sense::click());
+    theme::section_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        // 标题 + 当前色块
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(12.0).strong().color(theme::TEXT));
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 18.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, 3.0, fill);
-            if selected {
-                p.rect_stroke(
-                    rect.expand(1.5),
-                    4.0,
-                    Stroke::new(2.0_f32, theme::PRIMARY),
-                    egui::StrokeKind::Outside,
-                );
+            p.rect_filled(rect, 4.0, current);
+            p.rect_stroke(
+                rect,
+                4.0,
+                Stroke::new(1.0_f32, theme::LINE),
+                egui::StrokeKind::Inside,
+            );
+            let hex_txt = if value.trim().is_empty() {
+                "无".to_string()
             } else {
-                p.rect_stroke(
-                    rect,
-                    3.0,
-                    Stroke::new(1.0_f32, Color32::from_rgb(0xB9, 0xC6, 0xD6)),
-                    egui::StrokeKind::Inside,
-                );
+                value.trim().to_uppercase()
+            };
+            ui.label(RichText::new(hex_txt).size(11.0).monospace().color(theme::MUTED));
+        });
+        ui.add_space(4.0);
+        // 标准色色块
+        ui.label(RichText::new("标准色").size(10.5).color(theme::MUTED));
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for c in theme::PRESET_COLORS {
+                let rgb = theme::hex_to_rgb(c, [0, 0, 0]);
+                let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                let selected = value.trim().eq_ignore_ascii_case(c);
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(30.0, 22.0), Sense::click());
+                let p = ui.painter();
+                p.rect_filled(rect, 3.0, fill);
+                if selected {
+                    p.rect_stroke(
+                        rect.expand(1.5),
+                        4.0,
+                        Stroke::new(2.0_f32, theme::PRIMARY),
+                        egui::StrokeKind::Outside,
+                    );
+                } else {
+                    p.rect_stroke(
+                        rect,
+                        3.0,
+                        Stroke::new(1.0_f32, Color32::from_rgb(0xB9, 0xC6, 0xD6)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let resp = resp
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(c.to_uppercase());
+                if resp.clicked() {
+                    *value = c.to_string();
+                }
             }
-            let resp = resp
-                .on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(c.to_uppercase());
-            if resp.clicked() {
-                *value = c.to_string();
-            }
+        });
+        ui.add_space(5.0);
+        // 其他颜色（自定义取色）
+        if ui
+            .add(
+                egui::Button::new(RichText::new("其他颜色(M)…").size(11.5))
+                    .min_size(egui::vec2(0.0, 24.0)),
+            )
+            .on_hover_text("打开自定义取色面板")
+            .clicked()
+        {
+            *open_custom = Some(target);
         }
     });
-    ui.add_space(3.0);
-    if ui
-        .add(
-            egui::Button::new(RichText::new("其他颜色(M)…").size(11.5))
-                .min_size(egui::vec2(0.0, 24.0)),
-        )
-        .on_hover_text("打开自定义取色面板")
-        .clicked()
-    {
-        *open_custom = Some(target);
-    }
-    ui.add_space(1.0);
 }
 
 /// 自定义颜色面板：饱和度/明度方块 + 色相条 + 对比预览 + 确定/取消
@@ -1095,7 +1125,7 @@ fn custom_color_window(ctx: &egui::Context, edit: &mut FilterEdit) {
         .resizable(false)
         .default_width(320.0)
         .order(egui::Order::Foreground)
-        .anchor(Align2::CENTER_CENTER, [0.0, 30.0])
+        .default_pos(centered_pos(ctx, 320.0, 360.0))
         .show(ctx, |ui| {
             ui.set_width(296.0);
             let rgb = theme::hsv_to_rgb(cc.h, cc.s, cc.v);
@@ -1282,6 +1312,18 @@ fn styled_field(ui: &mut egui::Ui, value: &mut String, inner_width: f32) -> egui
         },
     )
     .inner
+}
+
+/// 弹窗首次打开的居中位置；窗口不锁定位置，可自由拖动
+fn centered_pos(ctx: &egui::Context, w: f32, h: f32) -> egui::Pos2 {
+    let screen = ctx.screen_rect();
+    let x = (screen.center().x - w * 0.5)
+        .max(screen.left() + 8.0)
+        .min((screen.right() - w - 8.0).max(screen.left() + 8.0));
+    let y = (screen.center().y - h * 0.5)
+        .max(screen.top() + 8.0)
+        .min((screen.bottom() - h - 8.0).max(screen.top() + 8.0));
+    egui::pos2(x, y)
 }
 
 fn open_external_url(url: &str) {
