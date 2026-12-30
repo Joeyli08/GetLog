@@ -34,6 +34,10 @@ pub(crate) const RIGHT_DEFAULT_WIDTH: f32 = 416.0;
 pub(crate) const RIGHT_MIN_WIDTH: f32 = 252.0;
 /// 中栏最小宽度：保证「当前会话」四个字完整可见（含中栏左右内边距与左右停靠时的分割条）
 pub(crate) const MIN_CENTER_WIDTH: f32 = 104.0;
+/// 当前会话标题栏统一行高：左右所有控件都占满这一高度，保证中心线严格对齐
+pub(crate) const HEADER_ROW_H: f32 = 28.0;
+/// 标题栏内圆角框/按钮的视觉高度（在行高内垂直居中）
+pub(crate) const HEADER_BOX_H: f32 = 24.0;
 
 /// 日志分析框的停靠位置
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -867,32 +871,45 @@ impl GetLogApp {
         } else {
             "点击连接串口（或按左侧「打开串口」）".to_string()
         };
-        let resp = egui::Frame::new()
-            .fill(pill_bg)
-            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)))
-            .corner_radius(9)
-            .inner_margin(egui::Margin::symmetric(9, 4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    // 父级为右到左布局，先放文字再放圆点，视觉上为「● 未连接」
-                    ui.label(
-                        RichText::new(title)
-                            .size(11.5)
-                            .strong()
-                            .color(if connected { theme::PRIMARY_DARK } else { theme::MUTED }),
-                    );
-                    let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                    ui.painter().circle_filled(
-                        dot_rect.center(),
-                        4.0,
-                        if connected { theme::PRIMARY } else { theme::OUTLINE },
-                    );
-                });
-            });
-        let pill_rect = resp.response.rect;
+        let text_color = if connected { theme::PRIMARY_DARK } else { theme::MUTED };
+        let galley = ui.painter().layout_no_wrap(
+            title.clone(),
+            egui::FontId::proportional(11.5),
+            text_color,
+        );
+        let dot_w = 8.0;
+        let gap = 5.0;
+        let pad = 9.0;
+        let pill_w = pad + dot_w + gap + galley.size().x + pad;
+        let (cell, _) = ui.allocate_exact_size(
+            egui::vec2(pill_w, HEADER_ROW_H),
+            egui::Sense::hover(),
+        );
+        let rect = egui::Rect::from_center_size(
+            cell.center(),
+            egui::vec2(pill_w, HEADER_BOX_H),
+        );
+        let painter = ui.painter();
+        painter.rect_filled(rect, 9.0, pill_bg);
+        painter.rect_stroke(
+            rect,
+            9.0,
+            Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)),
+            egui::StrokeKind::Inside,
+        );
+        let cy = rect.center().y;
+        painter.circle_filled(
+            egui::pos2(rect.left() + pad + dot_w / 2.0, cy),
+            4.0,
+            if connected { theme::PRIMARY } else { theme::OUTLINE },
+        );
+        painter.galley(
+            egui::pos2(rect.left() + pad + dot_w + gap, cy - galley.size().y / 2.0),
+            galley,
+            text_color,
+        );
         let pill_id = ui.make_persistent_id("conn_pill");
-        let click = ui.interact(pill_rect, pill_id, egui::Sense::click()).on_hover_text(hover);
+        let click = ui.interact(cell, pill_id, egui::Sense::click()).on_hover_text(hover);
         if click.clicked() {
             self.connect_or_disconnect();
         }
@@ -1119,22 +1136,87 @@ enum TopAction {
     Clear,
 }
 
-pub fn stat_card(ui: &mut egui::Ui, label: Option<&str>, value: &str, value_color: Color32) {
-    egui::Frame::new()
-        .fill(theme::SURFACE_HIGH)
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)))
-        .corner_radius(9)
-        .inner_margin(egui::Margin::symmetric(8, 4))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                // 父级为右到左布局，先数值后标签，视觉上为「RX 0 B」
-                ui.label(RichText::new(value).size(11.5).strong().color(value_color).monospace());
-                if let Some(label) = label {
-                    ui.label(RichText::new(label).size(10.5).strong().color(theme::MUTED));
-                }
-            });
-        });
+/// 把字节数格式化为「数值 + 单位」两段，超过 1024 自动进位到 KB / MB / GB
+pub fn format_bytes(n: u64) -> (String, &'static str) {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    if n < 1024 {
+        return (n.to_string(), UNITS[0]);
+    }
+    let mut value = n as f64;
+    let mut idx = 0usize;
+    while idx + 1 < UNITS.len() && value >= 1024.0 {
+        value /= 1024.0;
+        idx += 1;
+    }
+    let text = if value < 100.0 {
+        let s = format!("{:.1}", value);
+        if let Some(stripped) = s.strip_suffix(".0") {
+            stripped.to_string()
+        } else {
+            s
+        }
+    } else {
+        format!("{:.0}", value)
+    };
+    (text, UNITS[idx])
+}
+
+pub fn stat_card(
+    ui: &mut egui::Ui,
+    label: Option<&str>,
+    value: &str,
+    unit: Option<&str>,
+    value_color: Color32,
+) {
+    let painter = ui.painter();
+    let label_g = label.map(|l| {
+        painter.layout_no_wrap(l.to_owned(), egui::FontId::proportional(10.5), theme::MUTED)
+    });
+    let value_g = painter.layout_no_wrap(
+        value.to_owned(),
+        theme::font_mono(11.5),
+        value_color,
+    );
+    let unit_g = unit.map(|u| {
+        painter.layout_no_wrap(u.to_owned(), egui::FontId::proportional(10.0), value_color)
+    });
+    let gap_lv = if label_g.is_some() { 5.0 } else { 0.0 };
+    let gap_vu = if unit_g.is_some() { 2.0 } else { 0.0 };
+    let content_w = label_g.as_ref().map_or(0.0, |g| g.size().x)
+        + gap_lv
+        + value_g.size().x
+        + gap_vu
+        + unit_g.as_ref().map_or(0.0, |g| g.size().x);
+    let card_w = content_w + 16.0;
+    let (cell, _) = ui.allocate_exact_size(
+        egui::vec2(card_w, HEADER_ROW_H),
+        egui::Sense::hover(),
+    );
+    let rect = egui::Rect::from_center_size(
+        cell.center(),
+        egui::vec2(card_w, HEADER_BOX_H),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 9.0, theme::SURFACE_HIGH);
+    painter.rect_stroke(
+        rect,
+        9.0,
+        Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)),
+        egui::StrokeKind::Inside,
+    );
+    let cy = rect.center().y;
+    let mut x = rect.left() + 8.0;
+    if let Some(g) = label_g {
+        let w = g.size().x;
+        painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g, theme::MUTED);
+        x += w + gap_lv;
+    }
+    let vw = value_g.size().x;
+    painter.galley(egui::pos2(x, cy - value_g.size().y / 2.0), value_g, value_color);
+    x += vw + gap_vu;
+    if let Some(g) = unit_g {
+        painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g, value_color);
+    }
 }
 
 fn toolbar_button(label: &str) -> egui::Button<'_> {
@@ -1198,7 +1280,13 @@ fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
     let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    Some(ctx.load_texture("getlog_logo", color, egui::TextureOptions::LINEAR))
+    let options = egui::TextureOptions {
+        magnification: egui::TextureFilter::Linear,
+        minification: egui::TextureFilter::Linear,
+        wrap_mode: egui::TextureWrapMode::ClampToEdge,
+        mipmap_mode: Some(egui::TextureFilter::Linear),
+    };
+    Some(ctx.load_texture("getlog_logo", color, options))
 }
 
 pub fn app_icon() -> Option<egui::IconData> {
@@ -1211,3 +1299,21 @@ pub fn app_icon() -> Option<egui::IconData> {
     })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::format_bytes;
+
+    #[test]
+    fn bytes_switch_to_kb_mb() {
+        assert_eq!(format_bytes(0), ("0".to_string(), "B"));
+        assert_eq!(format_bytes(999), ("999".to_string(), "B"));
+        assert_eq!(format_bytes(1024), ("1".to_string(), "KB"));
+        assert_eq!(format_bytes(1536), ("1.5".to_string(), "KB"));
+        assert_eq!(format_bytes(1024 * 1024), ("1".to_string(), "MB"));
+        assert_eq!(
+            format_bytes(3 * 1024 * 1024 + 512 * 1024),
+            ("3.5".to_string(), "MB")
+        );
+    }
+}

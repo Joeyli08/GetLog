@@ -5,11 +5,10 @@ use egui::{Align, Color32, CursorIcon, FontId, Layout, Margin, RichText, Sense, 
 use getlog_core::config::ConfigPatch;
 use getlog_core::models::{Direction, DisplayMode, LogFrame, TimestampFormat};
 
-use super::{stat_card, AnaDock, GetLogApp, WINDOW_PAD};
+use super::{format_bytes, stat_card, AnaDock, GetLogApp, HEADER_ROW_H, WINDOW_PAD};
 use crate::theme;
 
 const HEADER_H: f32 = 30.0;
-const HEADER_ROW_H: f32 = 26.0;
 const SPLITTER_H: f32 = 20.0;
 const SPLITTER_W: f32 = 20.0;
 
@@ -243,17 +242,26 @@ impl GetLogApp {
             return;
         }
         let show_extras = w >= 640.0;
-        // 标题栏：左右两组都使用统一行高 26 的单元格，控件中心线保持在同一水平
+        // 标题栏：所有控件都占用「满行高」单元格（文本统一按单元格中心绘制），
+        // 左右两侧的中心线严格一致，不再受控件自身内容高度影响
         ui.horizontal(|ui| {
-            let title_w = ui
-                .painter()
-                .layout_no_wrap("当前会话".to_owned(), FontId::proportional(13.5), theme::TEXT)
-                .size()
-                .x
-                + 1.0;
-            ui.add_sized(
-                [title_w, HEADER_ROW_H],
-                egui::Label::new(RichText::new("当前会话").size(13.5).strong()),
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let title_g = ui.painter().layout_no_wrap(
+                "当前会话".to_owned(),
+                FontId::proportional(13.5),
+                theme::TEXT,
+            );
+            let (title_cell, _) = ui.allocate_exact_size(
+                egui::vec2(title_g.size().x + 1.0, HEADER_ROW_H),
+                Sense::hover(),
+            );
+            ui.painter().galley(
+                egui::pos2(
+                    title_cell.left(),
+                    title_cell.center().y - title_g.size().y / 2.0,
+                ),
+                title_g,
+                theme::TEXT,
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -265,7 +273,7 @@ impl GetLogApp {
                 self.header_stats(ui);
             });
         });
-        ui.add_space(3.0);
+        ui.add_space(2.0);
     }
 
     /// 左右停靠时的两行紧凑标题栏，避免窄宽度下元素互相重叠
@@ -296,16 +304,21 @@ impl GetLogApp {
     /// 右侧统计卡片：未连接 / RX / TX / 速率 / 时间（速率与时间只显示数值）
     fn header_stats(&mut self, ui: &mut egui::Ui) {
         let rate = self.status.rx_rate_bps;
-        let rate_txt = if rate >= 1024.0 {
-            format!("{:.1}K B/s", rate / 1024.0)
+        let (rate_txt, rate_unit) = if rate >= 1024.0 * 1024.0 {
+            (format!("{:.1}", rate / (1024.0 * 1024.0)), "MB/s")
+        } else if rate >= 1024.0 {
+            (format!("{:.1}", rate / 1024.0), "KB/s")
         } else {
-            format!("{} B/s", rate.round() as u64)
+            (format!("{}", rate.round() as u64), "B/s")
         };
         let sec = self.status.duration_secs;
-        stat_card(ui, None, &format!("{:02}:{:02}", sec / 60, sec % 60), theme::MUTED);
-        stat_card(ui, None, &rate_txt, theme::MUTED);
-        stat_card(ui, Some("TX"), &format!("{} B", self.status.tx_bytes), theme::PRIMARY_DARK);
-        stat_card(ui, Some("RX"), &format!("{} B", self.status.rx_bytes), theme::PRIMARY_DARK);
+        let time_txt = format!("{:02}:{:02}", sec / 60, sec % 60);
+        let (rx_txt, rx_unit) = format_bytes(self.status.rx_bytes);
+        let (tx_txt, tx_unit) = format_bytes(self.status.tx_bytes);
+        stat_card(ui, None, &time_txt, None, theme::MUTED);
+        stat_card(ui, None, &rate_txt, Some(rate_unit), theme::MUTED);
+        stat_card(ui, Some("TX"), &tx_txt, Some(tx_unit), theme::PRIMARY_DARK);
+        stat_card(ui, Some("RX"), &rx_txt, Some(rx_unit), theme::PRIMARY_DARK);
         ui.add_space(2.0);
         self.connection_pill(ui);
     }
@@ -329,26 +342,60 @@ impl GetLogApp {
         header_label(ui, "时间戳");
     }
 
-    /// 文本 / HEX 显示模式分段按钮
+    /// 文本 / HEX 显示模式分段按钮（自绘，文字与左侧统计卡片使用同一行高与中心线）
     fn header_mode_seg(&mut self, ui: &mut egui::Ui) {
         let is_hex = self.config.display.mode == DisplayMode::Hex;
-        let seg = |ui: &mut egui::Ui, text: &str, active: bool| -> bool {
-            let btn = egui::Button::new(
-                RichText::new(text).size(12.0).color(if active { theme::PRIMARY_DARK } else { theme::MUTED }),
-            )
-            .fill(if active { Color32::WHITE } else { Color32::TRANSPARENT })
-            .stroke(if active { Stroke::new(1.0_f32, theme::LINE) } else { Stroke::NONE })
-            .corner_radius(6);
-            ui.add_sized([38.0, HEADER_ROW_H], btn).clicked()
-        };
-        if seg(ui, "HEX", is_hex) && !is_hex {
-            let mut d = self.config.display.clone();
-            d.mode = DisplayMode::Hex;
-            self.apply_patch(ConfigPatch { display: Some(d), ..Default::default() });
+        let mut apply: Option<DisplayMode> = None;
+        for (text, active, mode) in [
+            ("HEX", is_hex, DisplayMode::Hex),
+            ("文本", !is_hex, DisplayMode::Text),
+        ] {
+            let (cell, resp) = ui.allocate_exact_size(
+                egui::vec2(38.0, HEADER_ROW_H),
+                Sense::click(),
+            );
+            let btn = egui::Rect::from_center_size(
+                cell.center(),
+                egui::vec2(38.0, super::HEADER_BOX_H),
+            );
+            let hovered = resp.hovered();
+            let painter = ui.painter();
+            if active {
+                painter.rect_filled(btn, 6.0, Color32::WHITE);
+                painter.rect_stroke(
+                    btn,
+                    6.0,
+                    Stroke::new(1.0_f32, theme::LINE),
+                    egui::StrokeKind::Inside,
+                );
+            } else if hovered {
+                painter.rect_filled(btn, 6.0, theme::SURFACE_HIGH);
+            }
+            let color = if active {
+                theme::PRIMARY_DARK
+            } else if hovered {
+                theme::TEXT
+            } else {
+                theme::MUTED
+            };
+            let galley =
+                painter.layout_no_wrap(text.to_owned(), FontId::proportional(11.5), color);
+            painter.galley(
+                egui::pos2(
+                    btn.center().x - galley.size().x / 2.0,
+                    btn.center().y - galley.size().y / 2.0,
+                ),
+                galley,
+                color,
+            );
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+            if resp.clicked() && !active {
+                apply = Some(mode);
+            }
         }
-        if seg(ui, "文本", !is_hex) && is_hex {
+        if let Some(mode) = apply {
             let mut d = self.config.display.clone();
-            d.mode = DisplayMode::Text;
+            d.mode = mode;
             self.apply_patch(ConfigPatch { display: Some(d), ..Default::default() });
         }
     }
@@ -576,21 +623,23 @@ fn ana_row(ui: &mut egui::Ui, f: &LogFrame) {
     ui.add(egui::Label::new(job).selectable(true));
 }
 
-/// 标题栏小标签：固定 26px 行高并垂直居中
+/// 标题栏小标签：满行高单元格内垂直居中
 fn header_label(ui: &mut egui::Ui, text: &str) {
-    let w = ui
+    let g = ui
         .painter()
-        .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), theme::MUTED)
-        .size()
-        .x
-        + 1.0;
-    ui.add_sized(
-        [w, HEADER_ROW_H],
-        egui::Label::new(RichText::new(text).size(11.5).color(theme::MUTED)),
+        .layout_no_wrap(text.to_owned(), FontId::proportional(11.5), theme::MUTED);
+    let (cell, _) = ui.allocate_exact_size(
+        egui::vec2(g.size().x + 1.0, HEADER_ROW_H),
+        Sense::hover(),
+    );
+    ui.painter().galley(
+        egui::pos2(cell.left(), cell.center().y - g.size().y / 2.0),
+        g,
+        theme::MUTED,
     );
 }
 
-/// 标题栏开关：点击区域与标签同高（26px），开关本体的 32×18 轨道在单元格内垂直居中
+/// 标题栏开关：点击区域与行同高，32×18 轨道在单元格中心
 fn header_toggle(ui: &mut egui::Ui, on: &mut bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(32.0, HEADER_ROW_H), Sense::click());
     if response.clicked() {
