@@ -837,7 +837,7 @@ impl GetLogApp {
                                 .color(theme::MUTED),
                         );
                         egui::ComboBox::from_id_salt("pm_format")
-                            .width(150.0)
+                            .width(180.0)
                             .selected_text(send_format_label(self.preset_add.format))
                             .show_ui(ui, |ui| {
                                 ui.selectable_value(
@@ -864,36 +864,6 @@ impl GetLogApp {
                                 .range(0..=60_000)
                                 .speed(10.0),
                         );
-                    });
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("分组（留空为默认分组，可输入新名称）")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.preset_add.group)
-                                .hint_text("例如 初始化 / 查询")
-                                .desired_width(190.0),
-                        );
-                    });
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("快捷键（可选）")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.preset_add.shortcut)
-                                .hint_text("如 Alt+1 或 F2")
-                                .desired_width(180.0),
-                        )
-                        .on_hover_text("支持 F1~F12 或 Ctrl/Alt/Shift+数字/字母，留空不绑定");
                     });
                 });
                 ui.add_space(8.0);
@@ -924,27 +894,9 @@ impl GetLogApp {
                 self.show_preset_add = true;
                 return;
             }
-            let shortcut_raw = self.preset_add.shortcut.trim();
-            let shortcut = if shortcut_raw.is_empty() {
-                None
-            } else {
-                match super::normalize_shortcut(shortcut_raw) {
-                    Some(s) => Some(s),
-                    None => {
-                        self.toast(format!(
-                            "快捷键格式无效：{}（示例：Alt+1、F2、Ctrl+Shift+A）",
-                            shortcut_raw
-                        ));
-                        self.show_preset_add = true;
-                        return;
-                    }
-                }
-            };
             let mut p = PresetCommand::new(title, content);
             p.format = self.preset_add.format;
             p.delay_ms = self.preset_add.delay_ms;
-            p.group = self.preset_add.group.trim().to_string();
-            p.shortcut = shortcut;
             p.order = self.preset_draft.len() as i32;
             p.pinned = true;
             p.content = super::esc_ctrl(&p.content);

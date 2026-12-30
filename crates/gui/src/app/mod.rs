@@ -215,10 +215,6 @@ pub struct GetLogApp {
     pub log_paused: bool,
     /// 暂停期间暂存的新帧，滑到底部后合并显示
     pub deferred_frames: VecDeque<Arc<LogFrame>>,
-    /// 固定指令分组筛选（空字符串 = 全部）
-    pub preset_group_filter: String,
-    /// 是否有固定指令快捷键输入框正在编辑（避免输入快捷键时误触发）
-    pub shortcut_editing: bool,
     pub selected_port: String,
     /// 波特率输入框草稿（支持直接输入任意 300~4000000 数值）
     pub baud_text: String,
@@ -318,8 +314,6 @@ pub struct PresetAddDraft {
     pub content: String,
     pub format: getlog_core::models::SendFormat,
     pub delay_ms: u64,
-    pub group: String,
-    pub shortcut: String,
 }
 
 impl Default for PresetAddDraft {
@@ -329,8 +323,6 @@ impl Default for PresetAddDraft {
             content: String::new(),
             format: getlog_core::models::SendFormat::Text,
             delay_ms: 0,
-            group: String::new(),
-            shortcut: String::new(),
         }
     }
 }
@@ -546,8 +538,6 @@ impl GetLogApp {
             history_draft: String::new(),
             log_paused: false,
             deferred_frames: VecDeque::new(),
-            preset_group_filter: String::new(),
-            shortcut_editing: false,
             selected_port,
             baud_text,
             auto_draft,
@@ -1122,36 +1112,6 @@ impl GetLogApp {
             });
         if let Err(e) = spawned {
             self.toast(format!("发送失败：{}", e));
-        }
-    }
-
-    fn handle_preset_shortcuts(&mut self, ctx: &egui::Context) {
-        if self.shortcut_editing
-            || self.show_settings
-            || self.show_about
-            || self.show_preset_add
-            || self.show_auto_add
-            || self.filter_edit.is_some()
-            || self.show_rename
-            || self.import_dialog.is_some()
-        {
-            return;
-        }
-        let mut matched: Option<String> = None;
-        for p in &self.preset_draft {
-            if !p.enabled {
-                continue;
-            }
-            let Some(spec) = p.shortcut.as_deref() else {
-                continue;
-            };
-            if shortcut_pressed(ctx, spec) {
-                matched = Some(p.id.clone());
-                break;
-            }
-        }
-        if let Some(id) = matched {
-            self.send_preset_by_id(id);
         }
     }
 
@@ -1896,7 +1856,6 @@ impl eframe::App for GetLogApp {
         self.poll_engine();
         self.flush_dirty();
 
-        self.handle_preset_shortcuts(ctx);
         self.update_topbar(ctx);
         self.clamp_panel_widths(ctx.screen_rect().width());
         self.ui_left(ctx);
@@ -1955,98 +1914,6 @@ pub fn app_icon() -> Option<egui::IconData> {
     })
 }
 
-/// 解析快捷键文本（如 "F1"、"Alt+1"、"Ctrl+Shift+A"）并判断当前帧是否按下
-pub fn parse_shortcut(spec: &str) -> Option<(egui::Modifiers, egui::Key)> {
-    let raw = spec.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let parts: Vec<&str> = raw
-        .split('+')
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let key_str = parts[parts.len() - 1];
-    let key = egui::Key::from_name(key_str)
-        .or_else(|| egui::Key::from_name(&key_str.to_ascii_uppercase()))?;
-    let mut mods = egui::Modifiers::NONE;
-    for part in &parts[..parts.len() - 1] {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => mods.ctrl = true,
-            "alt" | "option" => mods.alt = true,
-            "shift" => mods.shift = true,
-            "cmd" | "command" | "meta" | "win" => mods.command = true,
-            _ => return None,
-        }
-    }
-    // 普通字母/数字必须配合修饰键，避免输入文字时误触发；F1~F24 可直接使用
-    let is_function_key = matches!(
-        key,
-        egui::Key::F1
-            | egui::Key::F2
-            | egui::Key::F3
-            | egui::Key::F4
-            | egui::Key::F5
-            | egui::Key::F6
-            | egui::Key::F7
-            | egui::Key::F8
-            | egui::Key::F9
-            | egui::Key::F10
-            | egui::Key::F11
-            | egui::Key::F12
-    );
-    if !is_function_key && !(mods.ctrl || mods.alt || mods.command) {
-        return None;
-    }
-    Some((mods, key))
-}
-
-/// 将用户输入的快捷键规范化为 "Alt+1" / "Ctrl+Shift+A" 形式；无效返回 None
-pub fn normalize_shortcut(spec: &str) -> Option<String> {
-    let (mods, key) = parse_shortcut(spec)?;
-    let mut parts: Vec<String> = Vec::new();
-    if mods.ctrl {
-        parts.push("Ctrl".into());
-    }
-    if mods.alt {
-        parts.push("Alt".into());
-    }
-    if mods.shift {
-        parts.push("Shift".into());
-    }
-    if mods.command {
-        parts.push("Cmd".into());
-    }
-    let name = key.name();
-    parts.push(if name.len() == 1 {
-        name.to_ascii_uppercase()
-    } else {
-        name.to_string()
-    });
-    Some(parts.join("+"))
-}
-
-fn shortcut_pressed(ctx: &egui::Context, spec: &str) -> bool {
-    let Some((mods, key)) = parse_shortcut(spec) else {
-        return false;
-    };
-    ctx.input(|i| {
-        if i.modifiers.ctrl != mods.ctrl
-            || i.modifiers.alt != mods.alt
-            || i.modifiers.shift != mods.shift
-        {
-            return false;
-        }
-        if mods.command && !(i.modifiers.command || i.modifiers.mac_cmd) {
-            return false;
-        }
-        i.key_pressed(key)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{clamp_layout, format_bytes};
@@ -2062,23 +1929,6 @@ mod tests {
             format_bytes(3 * 1024 * 1024 + 512 * 1024),
             ("3.5".to_string(), "MB")
         );
-    }
-
-    #[test]
-    fn shortcut_parse_and_normalize() {
-        use super::{normalize_shortcut, parse_shortcut};
-        assert!(parse_shortcut("F1").is_some());
-        assert!(parse_shortcut("f2").is_some(), "F 键大小写应兼容");
-        assert!(parse_shortcut("Alt+1").is_some());
-        assert!(parse_shortcut("Ctrl+Shift+A").is_some());
-        assert!(parse_shortcut("A").is_none(), "普通字母必须带修饰键");
-        assert!(parse_shortcut("Alt+Unknown").is_none());
-        assert_eq!(normalize_shortcut("alt+1").as_deref(), Some("Alt+1"));
-        assert_eq!(
-            normalize_shortcut("ctrl+shift+a").as_deref(),
-            Some("Ctrl+Shift+A")
-        );
-        assert_eq!(normalize_shortcut("f12").as_deref(), Some("F12"));
     }
 
     #[test]

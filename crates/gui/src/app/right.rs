@@ -16,7 +16,7 @@ const CARD_GAP: f32 = 6.0;
 const CARD_PAD: f32 = 16.0;
 /// 列表条目超过该数量时改用虚拟滚动，避免全部条目每帧绘制
 const VIRTUAL_LIST_THRESHOLD: usize = 60;
-const PRESET_ROW_H: f32 = 88.0;
+const PRESET_ROW_H: f32 = 68.0;
 const AUTO_ROW_H: f32 = 94.0;
 const FILTER_ROW_H: f32 = 40.0;
 
@@ -55,7 +55,6 @@ struct RowAction {
     send: bool,
     delete: bool,
     open: bool,
-    shortcut_focused: bool,
 }
 
 impl GetLogApp {
@@ -442,86 +441,11 @@ impl GetLogApp {
 
     // ---------- 固定指令 ----------
     fn preset_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        // 收集已有分组（保持出现顺序），用于分组筛选下拉
-        let mut groups: Vec<String> = Vec::new();
-        for p in &self.preset_draft {
-            let g = p.group.trim();
-            if !g.is_empty() && !groups.iter().any(|x| x == g) {
-                groups.push(g.to_string());
-            }
-        }
-        groups.sort();
-        if !self.preset_group_filter.is_empty()
-            && !groups.iter().any(|g| g == &self.preset_group_filter)
-        {
-            self.preset_group_filter.clear();
-        }
-
         let footer_h = footer_height(ui, &["添加", "导入", "导出"]);
-        let group_bar_h = 28.0;
-        let list_h = (height - footer_h - group_bar_h).max(20.0);
-
-        // 分组筛选条
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new("分组").size(11.0).color(theme::MUTED));
-            let selected = if self.preset_group_filter.is_empty() {
-                format!("全部（{}）", self.preset_draft.len())
-            } else {
-                let n = self
-                    .preset_draft
-                    .iter()
-                    .filter(|p| p.group.trim() == self.preset_group_filter)
-                    .count();
-                format!("{}（{}）", self.preset_group_filter, n)
-            };
-            egui::ComboBox::from_id_salt("preset_group_filter")
-                .width((ui.available_width() - 4.0).max(80.0))
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut self.preset_group_filter,
-                        String::new(),
-                        format!("全部（{}）", self.preset_draft.len()),
-                    );
-                    for g in &groups {
-                        let n = self
-                            .preset_draft
-                            .iter()
-                            .filter(|p| p.group.trim() == g)
-                            .count();
-                        ui.selectable_value(
-                            &mut self.preset_group_filter,
-                            g.clone(),
-                            format!("{}（{}）", g, n),
-                        );
-                    }
-                    if groups.is_empty() {
-                        ui.label(
-                            RichText::new("暂无分组，可在指令的「分组」栏填写新分组名")
-                                .size(10.5)
-                                .color(theme::OUTLINE),
-                        );
-                    }
-                });
-        });
-        ui.add_space(4.0);
-
-        let visible: Vec<usize> = self
-            .preset_draft
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| {
-                self.preset_group_filter.is_empty() || p.group.trim() == self.preset_group_filter
-            })
-            .map(|(i, _)| i)
-            .collect();
-
+        let list_h = (height - footer_h).max(20.0);
         let mut send_id: Option<String> = None;
         let mut delete_idx: Option<usize> = None;
         let mut edited = false;
-        let mut shortcut_focused = false;
-        let mut reorder: Option<(usize, usize, bool)> = None;
         {
             let draft = &mut self.preset_draft;
             let make_scroll = || {
@@ -541,25 +465,21 @@ impl GetLogApp {
                         );
                     });
                 });
-            } else if visible.len() > VIRTUAL_LIST_THRESHOLD {
+            } else if draft.len() > VIRTUAL_LIST_THRESHOLD {
                 // 条目很多时使用虚拟滚动，只绘制视口内的条目
                 ui.spacing_mut().item_spacing.y = 5.0;
-                make_scroll().show_rows(ui, PRESET_ROW_H, visible.len(), |ui, range| {
-                    for vi in range {
-                        let i = visible[vi];
+                make_scroll().show_rows(ui, PRESET_ROW_H, draft.len(), |ui, range| {
+                    for i in range {
                         let p = &mut draft[i];
                         let act = ui
                             .allocate_ui_with_layout(
                                 egui::vec2(ui.available_width(), PRESET_ROW_H),
                                 Layout::top_down(Align::Min),
-                                |ui| preset_row_ui(ui, p, None),
+                                |ui| preset_row_ui(ui, p),
                             )
                             .inner;
                         if act.edited {
                             edited = true;
-                        }
-                        if act.shortcut_focused {
-                            shortcut_focused = true;
                         }
                         if act.send {
                             send_id = Some(p.id.clone());
@@ -571,60 +491,10 @@ impl GetLogApp {
                 });
             } else {
                 make_scroll().show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 5.0;
-                    let dragging_idx: Option<usize> =
-                        egui::DragAndDrop::payload::<usize>(ui.ctx()).map(|a| *a);
-                    let released = ui.input(|i| i.pointer.any_released());
-                    let pointer = ui.input(|i| i.pointer.latest_pos());
-                    let mut handled_drop = false;
-                    for &i in &visible {
-                        let p = &mut draft[i];
-                        let row = ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), PRESET_ROW_H),
-                            Layout::top_down(Align::Min),
-                            |ui| preset_row_ui(ui, p, Some(i)),
-                        );
-                        let act = row.inner;
-                        let row_rect = row.response.rect;
-                        if let Some(from) = dragging_idx {
-                            if !handled_drop {
-                                if let Some(pos) = pointer {
-                                    if row_rect.contains(pos) {
-                                        let after = pos.y > row_rect.center().y;
-                                        if released {
-                                            handled_drop = true;
-                                            egui::DragAndDrop::clear_payload(ui.ctx());
-                                            if from != i {
-                                                reorder = Some((from, i, after));
-                                            }
-                                        } else if from != i {
-                                            let y = if after {
-                                                row_rect.bottom() - 1.5
-                                            } else {
-                                                row_rect.top() + 1.5
-                                            };
-                                            let painter =
-                                                ui.ctx().layer_painter(egui::LayerId::new(
-                                                    egui::Order::Foreground,
-                                                    egui::Id::new("preset_drag_line"),
-                                                ));
-                                            painter.line_segment(
-                                                [
-                                                    egui::pos2(row_rect.left() + 2.0, y),
-                                                    egui::pos2(row_rect.right() - 2.0, y),
-                                                ],
-                                                Stroke::new(2.5_f32, theme::PRIMARY),
-                                            );
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    for (i, p) in draft.iter_mut().enumerate() {
+                        let act = preset_row_ui(ui, p);
                         if act.edited {
                             edited = true;
-                        }
-                        if act.shortcut_focused {
-                            shortcut_focused = true;
                         }
                         if act.send {
                             send_id = Some(p.id.clone());
@@ -632,39 +502,19 @@ impl GetLogApp {
                         if act.delete {
                             delete_idx = Some(i);
                         }
+                        ui.add_space(5.0);
                     }
                 });
-            }
-        }
-        self.shortcut_editing = shortcut_focused;
-
-        if let Some((from, target, after)) = reorder {
-            let len = self.preset_draft.len();
-            if from < len && target < len && from != target {
-                let item = self.preset_draft.remove(from);
-                let target_pos = if from < target { target - 1 } else { target };
-                let insert = if after { target_pos + 1 } else { target_pos };
-                let insert = insert.min(self.preset_draft.len());
-                self.preset_draft.insert(insert, item);
-                for (i, p) in self.preset_draft.iter_mut().enumerate() {
-                    p.order = i as i32;
-                }
-                self.preset_dirty_at = Some(Instant::now());
-                self.save_preset_draft(false);
             }
         }
         if let Some(i) = delete_idx {
             if i < self.preset_draft.len() {
                 self.preset_draft.remove(i);
-                for (n, p) in self.preset_draft.iter_mut().enumerate() {
-                    p.order = n as i32;
-                }
             }
             self.preset_dirty_at = Some(Instant::now());
             self.save_preset_draft(false);
         }
 
-        let default_group = self.preset_group_filter.clone();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -675,10 +525,7 @@ impl GetLogApp {
                 )
                 .clicked()
             {
-                self.preset_add = super::PresetAddDraft {
-                    group: default_group.clone(),
-                    ..Default::default()
-                };
+                self.preset_add = super::PresetAddDraft::default();
                 self.show_preset_add = true;
             }
             if ui
@@ -1085,46 +932,12 @@ impl GetLogApp {
 }
 
 /// 固定指令单条：普通列表与虚拟化列表共用同一套绘制
-/// drag_idx 为在完整列表中的下标，Some 时左侧拖拽手柄可拖动排序
-fn preset_row_ui(
-    ui: &mut egui::Ui,
-    p: &mut getlog_core::preset::PresetCommand,
-    drag_idx: Option<usize>,
-) -> RowAction {
+fn preset_row_ui(ui: &mut egui::Ui, p: &mut getlog_core::preset::PresetCommand) -> RowAction {
     let mut act = RowAction::default();
     theme::item_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.y = 3.0;
-        // 第一行：拖拽手柄 + 名称 + 格式 + 发送 + 删除
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let (hrect, hresp) = ui.allocate_exact_size(egui::vec2(12.0, 22.0), Sense::drag());
-            if let Some(idx) = drag_idx {
-                hresp.dnd_set_drag_payload(idx);
-            }
-            let active = hresp.hovered() || hresp.dragged();
-            if hresp.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::Grab);
-            }
-            let pnt = ui.painter();
-            let col = if active {
-                theme::PRIMARY
-            } else {
-                theme::OUTLINE
-            };
-            for row in 0..3 {
-                for col_i in 0..2 {
-                    pnt.circle_filled(
-                        egui::pos2(
-                            hrect.center().x - 2.0 + col_i as f32 * 4.0,
-                            hrect.center().y - 5.0 + row as f32 * 5.0,
-                        ),
-                        1.2,
-                        col,
-                    );
-                }
-            }
-            let name_w = (ui.available_width() - 90.0).max(48.0);
+            let name_w = (ui.available_width() - 96.0).max(60.0);
             if ui
                 .add_sized(
                     [name_w, 24.0],
@@ -1172,7 +985,6 @@ fn preset_row_ui(
                 act.delete = true;
             }
         });
-        // 第二行：发送内容
         if ui
             .add_sized(
                 [ui.available_width(), 24.0],
@@ -1184,51 +996,6 @@ fn preset_row_ui(
         {
             act.edited = true;
         }
-        // 第三行：分组 + 快捷键
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new("分组").size(10.5).color(theme::MUTED));
-            let group_w = ((ui.available_width() - 112.0).max(56.0)).min(112.0);
-            if ui
-                .add_sized(
-                    [group_w, 21.0],
-                    egui::TextEdit::singleline(&mut p.group)
-                        .hint_text("默认分组")
-                        .font(egui::FontId::proportional(11.0))
-                        .margin(Margin::symmetric(4, 2)),
-                )
-                .on_hover_text("填写分组名可创建多个分组；上方可按分组筛选")
-                .changed()
-            {
-                act.edited = true;
-            }
-            ui.label(RichText::new("快捷键").size(10.5).color(theme::MUTED));
-            let sc_w = (ui.available_width() - 2.0).max(54.0).min(96.0);
-            let mut sc = p.shortcut.clone().unwrap_or_default();
-            let sc_resp = ui
-                .add_sized(
-                    [sc_w, 21.0],
-                    egui::TextEdit::singleline(&mut sc)
-                        .hint_text("如 Alt+1")
-                        .font(egui::FontId::proportional(11.0))
-                        .margin(Margin::symmetric(4, 2)),
-                )
-                .on_hover_text(
-                    "支持 F1~F12 或 Alt/Ctrl+数字/字母，如 Alt+1、Ctrl+Shift+A；留空不绑定",
-                );
-            if sc_resp.has_focus() {
-                act.shortcut_focused = true;
-            }
-            if sc_resp.changed() {
-                let trimmed = sc.trim();
-                p.shortcut = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_string())
-                };
-                act.edited = true;
-            }
-        });
     });
     act
 }
