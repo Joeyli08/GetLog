@@ -1,0 +1,1093 @@
+//! GetLog 原生桌面应用：状态、事件循环与整体布局
+
+mod left;
+mod modals;
+mod right;
+mod session;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::Local;
+use egui::{Align, Color32, Layout, RichText, Stroke};
+use getlog_core::config::{AppConfig, ConfigPatch};
+use getlog_core::engine::SerialEngine;
+use getlog_core::models::{
+    ConnectionStatus, Direction, EngineEvent, LogFrame, LogSplitMode, LogStatus, PortInfo,
+};
+use getlog_core::autosend::{AutoSendItem, AutoSendStatus};
+use getlog_core::config::HighlightRule;
+use getlog_core::preset::PresetCommand;
+use tokio::sync::broadcast::error::TryRecvError;
+
+use crate::theme;
+
+/// 日志分析框的停靠位置
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnaDock {
+    Top,
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+pub struct GetLogApp {
+    pub engine: Arc<SerialEngine>,
+    pub rx: tokio::sync::broadcast::Receiver<EngineEvent>,
+
+    pub config: AppConfig,
+    pub status: ConnectionStatus,
+    pub log: LogStatus,
+    /// 手动录制状态（独立于串口自动日志）
+    pub record: Option<LogStatus>,
+    pub ports: Vec<PortInfo>,
+    pub baud_rates: Vec<u32>,
+    pub frames: Vec<LogFrame>,
+    pub ana_frames: Vec<LogFrame>,
+    pub auto_status: AutoSendStatus,
+
+    // 界面状态
+    pub left_collapsed: bool,
+    pub right_collapsed: bool,
+    /// 日志分析是否收起（收起后完全隐藏，当前会话占满中栏）
+    pub ana_collapsed: bool,
+    /// 日志分析停靠位置：上 / 下 / 左 / 右
+    pub ana_dock: AnaDock,
+    /// 图钉：钉住显示 / 取消则折叠隐藏
+    pub ana_pinned: bool,
+    /// 上下停靠时，当前会话在「当前会话 + 日志分析」中占的比例，可拖动分割线调整
+    pub session_split: f32,
+    /// 左右停靠时，当前会话所占的宽度比例，可拖动分割线调整
+    pub session_split_x: f32,
+    /// 右侧三个区块是否展开：固定指令 / 自动发送 / 过滤器
+    pub acc_preset: bool,
+    pub acc_auto: bool,
+    pub acc_filter: bool,
+
+    pub send_text: String,
+    pub clear_before_send: bool,
+    pub selected_port: String,
+    /// 波特率输入框草稿（支持直接输入任意 300~4000000 数值）
+    pub baud_text: String,
+
+    // 草稿（列表内联编辑，防抖保存）
+    pub auto_draft: Vec<AutoSendItem>,
+    pub auto_dirty_at: Option<Instant>,
+    pub filter_draft: Vec<HighlightRule>,
+    pub filter_dirty_at: Option<Instant>,
+    pub preset_draft: Vec<PresetCommand>,
+    pub preset_dirty_at: Option<Instant>,
+
+    // 弹窗
+    pub show_settings: bool,
+    pub settings: SettingsDraft,
+    pub show_auto_add: bool,
+    pub auto_add: AutoAddDraft,
+    pub show_preset_add: bool,
+    pub preset_add: PresetAddDraft,
+    pub filter_edit: Option<FilterEdit>,
+    pub show_rename: bool,
+    pub rename_draft: RenameDraft,
+    pub rename_from: PathBuf,
+
+    // 其他
+    pub toast: Option<(String, Instant)>,
+    pub logo: Option<egui::TextureHandle>,
+    pub last_poll: Instant,
+    pub scroll_bottom_pending: bool,
+}
+
+#[derive(Clone)]
+pub struct SettingsDraft {
+    pub encoding: getlog_core::models::TextEncoding,
+    pub timestamp_format: getlog_core::models::TimestampFormat,
+    pub log_dir: String,
+    pub log_pattern: String,
+    pub filter_keywords: String,
+    pub filter_mode: getlog_core::models::FilterMode,
+    pub filter_case: bool,
+    pub filter_regex: bool,
+    pub log_timestamp: bool,
+    pub log_tx: bool,
+    pub log_split_enabled: bool,
+    pub log_split_mode: LogSplitMode,
+    pub log_split_size_mb: u32,
+    pub log_split_minutes: u32,
+}
+
+impl SettingsDraft {
+    fn from_config(c: &AppConfig) -> Self {
+        Self {
+            encoding: c.display.encoding,
+            timestamp_format: c.display.timestamp_format,
+            log_dir: c.log.dir.display().to_string(),
+            log_pattern: c.log.filename_pattern.clone(),
+            filter_keywords: c.filter.keywords.join(", "),
+            filter_mode: c.filter.mode,
+            filter_case: c.filter.case_sensitive,
+            filter_regex: c.filter.regex,
+            log_timestamp: c.log.timestamp_each_line,
+            log_tx: c.log.include_tx,
+            log_split_enabled: c.log.split_enabled,
+            log_split_mode: c.log.split_mode,
+            log_split_size_mb: c.log.max_file_size_mb.clamp(1, 4096) as u32,
+            log_split_minutes: c.log.split_interval_minutes.clamp(1, 10080) as u32,
+        }
+    }
+}
+
+pub struct AutoAddDraft {
+    pub name: String,
+    pub content: String,
+    pub format: getlog_core::models::SendFormat,
+    pub interval: u64,
+    pub repeat: u32,
+}
+
+impl Default for AutoAddDraft {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            content: String::new(),
+            format: getlog_core::models::SendFormat::Text,
+            interval: 1000,
+            repeat: 0,
+        }
+    }
+}
+
+pub struct PresetAddDraft {
+    pub title: String,
+    pub content: String,
+    pub format: getlog_core::models::SendFormat,
+    pub delay_ms: u64,
+}
+
+impl Default for PresetAddDraft {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            content: String::new(),
+            format: getlog_core::models::SendFormat::Text,
+            delay_ms: 0,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RenameDraft {
+    pub name: String,
+    pub dir: String,
+}
+
+/// 过滤规则编辑草稿（新增与修改共用）
+#[derive(Clone)]
+pub struct FilterDraft {
+    pub name: String,
+    pub keyword: String,
+    pub color: String,
+    pub background: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+}
+
+impl Default for FilterDraft {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            keyword: String::new(),
+            color: "#000000".into(),
+            background: "#ffff00".into(),
+            regex: false,
+            case_sensitive: false,
+        }
+    }
+}
+
+impl FilterDraft {
+    pub fn from_rule(r: &HighlightRule) -> Self {
+        Self {
+            name: r.name.clone(),
+            keyword: r.keyword.clone(),
+            color: if r.color.trim().is_empty() { "#000000".into() } else { r.color.clone() },
+            background: r.background.clone(),
+            regex: r.regex,
+            case_sensitive: r.case_sensitive,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ColorTarget {
+    Text,
+    Fill,
+}
+
+/// 自定义颜色面板状态（HSV + 原值，用于取消还原）
+#[derive(Clone)]
+pub struct CustomColor {
+    pub target: ColorTarget,
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
+    pub original: String,
+}
+
+/// 过滤规则弹窗：index=None 表示新增，Some(i) 表示修改第 i 条
+#[derive(Clone)]
+pub struct FilterEdit {
+    pub index: Option<usize>,
+    pub draft: FilterDraft,
+    pub custom: Option<CustomColor>,
+}
+
+pub fn esc_ctrl(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub fn unesc_ctrl(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('r') => out.push('\r'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn is_ana(f: &LogFrame) -> bool {
+    f.direction != Direction::System && !f.highlights.is_empty()
+}
+
+const MAX_FRAMES: usize = 2000;
+
+fn escaped_auto_item(item: &AutoSendItem) -> AutoSendItem {
+    let mut it = item.clone();
+    it.content = esc_ctrl(&item.content);
+    it
+}
+
+fn escaped_preset(p: &PresetCommand) -> PresetCommand {
+    let mut out = p.clone();
+    out.content = esc_ctrl(&p.content);
+    out
+}
+
+impl GetLogApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, engine: Arc<SerialEngine>) -> Self {
+        theme::install_fonts(&cc.egui_ctx);
+        theme::install_style(&cc.egui_ctx);
+
+        let logo = load_logo_texture(&cc.egui_ctx);
+        let config = engine.config();
+        let status = engine.status();
+        let log = engine.log_status();
+        let ports = engine.list_ports();
+        let baud_rates = engine.standard_baud_rates();
+        let frames = engine.frames(MAX_FRAMES, false);
+        let ana_frames = frames.iter().filter(|f| is_ana(f)).cloned().collect();
+        let auto_status = engine.auto_send_status();
+        let selected_port = config.port.name.clone();
+        let settings = SettingsDraft::from_config(&config);
+        let auto_draft = config.auto_send.items.iter().map(escaped_auto_item).collect();
+        let filter_draft = config.highlights.clone();
+        let preset_draft = config.presets.iter().map(escaped_preset).collect();
+        let rx = engine.subscribe();
+        let baud_text = config.port.baud_rate.to_string();
+
+        Self {
+            engine: engine.clone(),
+            rx,
+            config,
+            status,
+            log,
+            record: engine.record_status(),
+            ports,
+            baud_rates,
+            frames,
+            ana_frames,
+            auto_status,
+            left_collapsed: false,
+            right_collapsed: false,
+            ana_collapsed: false,
+            ana_dock: AnaDock::Bottom,
+            ana_pinned: true,
+            session_split: 0.58,
+            session_split_x: 0.58,
+            acc_preset: true,
+            acc_auto: true,
+            acc_filter: true,
+            send_text: String::new(),
+            clear_before_send: false,
+            selected_port,
+            baud_text,
+            auto_draft,
+            auto_dirty_at: None,
+            filter_draft,
+            filter_dirty_at: None,
+            preset_draft,
+            preset_dirty_at: None,
+            show_settings: false,
+            settings,
+            show_auto_add: false,
+            auto_add: AutoAddDraft::default(),
+            show_preset_add: false,
+            preset_add: PresetAddDraft::default(),
+            filter_edit: None,
+            show_rename: false,
+            rename_draft: RenameDraft::default(),
+            rename_from: PathBuf::new(),
+            toast: None,
+            logo,
+            last_poll: Instant::now(),
+            scroll_bottom_pending: false,
+        }
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    pub fn apply_patch(&mut self, patch: ConfigPatch) -> bool {
+        match self.engine.update_config(patch) {
+            Ok(cfg) => {
+                self.set_config(cfg);
+                true
+            }
+            Err(e) => {
+                self.toast(format!("保存失败：{}", e));
+                false
+            }
+        }
+    }
+
+    pub fn set_config(&mut self, cfg: AppConfig) {
+        self.settings = SettingsDraft::from_config(&cfg);
+        self.config = cfg;
+        self.sync_drafts();
+        self.reload_frames();
+    }
+
+    /// 外部变化后同步草稿（保留正在编辑且尚未保存的草稿）
+    pub fn sync_drafts(&mut self) {
+        if self.auto_dirty_at.is_none() {
+            self.auto_draft = self.config.auto_send.items.iter().map(escaped_auto_item).collect();
+        }
+        if self.filter_dirty_at.is_none() {
+            self.filter_draft = self.config.highlights.clone();
+        }
+        if self.preset_dirty_at.is_none() {
+            self.preset_draft = self.config.presets.iter().map(escaped_preset).collect();
+        }
+    }
+
+    pub fn reload_frames(&mut self) {
+        self.frames = self.engine.frames(MAX_FRAMES, false);
+        self.ana_frames = self.frames.iter().filter(|f| is_ana(f)).cloned().collect();
+        self.scroll_bottom_pending = true;
+    }
+
+    fn append_frame(&mut self, f: LogFrame) {
+        if self.frames.len() >= MAX_FRAMES {
+            let drop_n = self.frames.len() - MAX_FRAMES + 1;
+            self.frames.drain(0..drop_n);
+        }
+        if is_ana(&f) {
+            if self.ana_frames.len() >= MAX_FRAMES {
+                self.ana_frames.remove(0);
+            }
+            self.ana_frames.push(f.clone());
+        }
+        self.frames.push(f);
+    }
+
+    fn process_events(&mut self) {
+        loop {
+            match self.rx.try_recv() {
+                Ok(ev) => match ev {
+                    EngineEvent::Frame { frame } => self.append_frame(frame),
+                    EngineEvent::System { message, timestamp, .. } => {
+                        let text = self.config.display.timestamp_format.format(&timestamp, 0.0);
+                        self.append_frame(LogFrame {
+                            id: 0,
+                            direction: Direction::System,
+                            timestamp,
+                            delta_ms: 0.0,
+                            timestamp_text: text,
+                            raw: Vec::new(),
+                            text: message,
+                            hex: String::new(),
+                            filtered_out: false,
+                            highlights: Vec::new(),
+                        });
+                    }
+                    EngineEvent::PortsChanged { ports } => self.ports = ports,
+                    EngineEvent::ConnectionChanged { status } => self.status = status,
+                    EngineEvent::LogChanged { status } => self.log = status,
+                    EngineEvent::RecordChanged { status } => self.record = status,
+                    EngineEvent::AutoSendChanged { status } => {
+                        self.auto_status = status;
+                        if self.auto_dirty_at.is_none() {
+                            self.auto_draft = self
+                                .auto_status
+                                .items
+                                .iter()
+                                .map(|x| escaped_auto_item(&x.item))
+                                .collect();
+                        }
+                    }
+                    EngineEvent::PresetsChanged { presets } => {
+                        self.config.presets = presets;
+                        if self.preset_dirty_at.is_none() {
+                            self.preset_draft = self.config.presets.iter().map(escaped_preset).collect();
+                        }
+                    }
+                    EngineEvent::ConfigChanged { config } => {
+                        self.baud_text = config.port.baud_rate.to_string();
+                        self.settings = SettingsDraft::from_config(&config);
+                        self.config = config;
+                        self.sync_drafts();
+                        self.reload_frames();
+                    }
+                    EngineEvent::Error { message } => self.toast(message),
+                },
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Lagged(_)) => {
+                    self.reload_frames();
+                    self.status = self.engine.status();
+                    break;
+                }
+                Err(TryRecvError::Closed) => break,
+            }
+        }
+    }
+
+    fn poll_engine(&mut self) {
+        if self.last_poll.elapsed() < Duration::from_millis(200) {
+            return;
+        }
+        self.last_poll = Instant::now();
+        self.status = self.engine.status();
+        self.log = self.engine.log_status();
+        self.record = self.engine.record_status();
+        let st = self.engine.auto_send_status();
+        if st != self.auto_status {
+            self.auto_status = st;
+            if self.auto_dirty_at.is_none() {
+                self.auto_draft = self
+                    .auto_status
+                    .items
+                    .iter()
+                    .map(|x| escaped_auto_item(&x.item))
+                    .collect();
+            }
+        }
+    }
+
+    fn flush_dirty(&mut self) {
+        const DELAY: Duration = Duration::from_millis(450);
+        if let Some(t) = self.auto_dirty_at {
+            if t.elapsed() >= DELAY {
+                self.save_auto_draft();
+            }
+        }
+        if let Some(t) = self.filter_dirty_at {
+            if t.elapsed() >= DELAY {
+                self.save_filter_draft();
+            }
+        }
+        if let Some(t) = self.preset_dirty_at {
+            if t.elapsed() >= DELAY {
+                self.save_preset_draft(true);
+            }
+        }
+    }
+
+    pub fn save_auto_draft(&mut self) {
+        let items: Vec<_> = self
+            .auto_draft
+            .iter()
+            .map(|it| {
+                let mut raw = it.clone();
+                raw.content = unesc_ctrl(&it.content);
+                raw
+            })
+            .collect();
+        match self.engine.set_auto_send_items(items) {
+            Ok(st) => {
+                self.auto_status = st;
+                self.config = self.engine.config();
+                self.auto_draft = self
+                    .auto_status
+                    .items
+                    .iter()
+                    .map(|x| escaped_auto_item(&x.item))
+                    .collect();
+                self.auto_dirty_at = None;
+            }
+            Err(e) => {
+                self.auto_dirty_at = None;
+                self.toast(format!("自动发送保存失败：{}", e));
+            }
+        }
+    }
+
+    pub fn save_filter_draft(&mut self) {
+        let rules = self.filter_draft.clone();
+        match self.engine.update_config(ConfigPatch {
+            highlights: Some(rules),
+            ..Default::default()
+        }) {
+            Ok(cfg) => {
+                self.config = cfg;
+                self.filter_draft = self.config.highlights.clone();
+                self.filter_dirty_at = None;
+                self.reload_frames();
+            }
+            Err(e) => {
+                self.filter_dirty_at = None;
+                self.toast(format!("过滤规则保存失败：{}", e));
+            }
+        }
+    }
+
+    pub fn save_preset_draft(&mut self, announce: bool) {
+        let list: Vec<_> = self
+            .preset_draft
+            .iter()
+            .map(|p| {
+                let mut raw = p.clone();
+                raw.content = unesc_ctrl(&p.content);
+                raw
+            })
+            .collect();
+        match self.engine.set_presets(list) {
+            Ok(list) => {
+                self.config.presets = list.clone();
+                self.preset_draft = list.iter().map(escaped_preset).collect();
+                self.preset_dirty_at = None;
+                if announce {
+                    self.toast("固定指令已保存");
+                }
+            }
+            Err(e) => {
+                self.preset_dirty_at = None;
+                self.toast(format!("快捷指令保存失败：{}", e));
+            }
+        }
+    }
+
+    pub fn connect_or_disconnect(&mut self) {
+        if self.status.connected {
+            match self.engine.disconnect() {
+                Ok(st) => {
+                    self.status = st;
+                    self.toast("已断开连接");
+                }
+                Err(e) => self.toast(format!("断开失败：{}", e)),
+            }
+        } else {
+            let name = if !self.selected_port.is_empty() {
+                self.selected_port.clone()
+            } else {
+                self.config.port.name.clone()
+            };
+            if name.is_empty() {
+                self.toast("请选择串口");
+                return;
+            }
+            let mut settings = self.config.port.clone();
+            settings.name = name.clone();
+            match self.engine.connect(Some(settings)) {
+                Ok(st) => {
+                    self.status = st;
+                    self.config = self.engine.config();
+                    self.toast(format!("已连接 {}", name));
+                }
+                Err(e) => self.toast(format!("连接失败：{}", e)),
+            }
+        }
+    }
+
+    pub fn send_input(&mut self) {
+        let data = self.send_text.clone();
+        if data.is_empty() {
+            return;
+        }
+        if self.clear_before_send {
+            self.engine.clear_frames();
+            self.frames.clear();
+            self.ana_frames.clear();
+        }
+        let req = getlog_core::models::SendRequest {
+            data,
+            format: Some(self.config.send.format),
+            line_ending: Some(self.config.send.line_ending),
+        };
+        match self.engine.send(req) {
+            Ok(_) => self.send_text.clear(),
+            Err(e) => self.toast(format!("发送失败：{}", e)),
+        }
+    }
+
+    fn update_topbar(&mut self, ctx: &egui::Context) {
+        let mut action: Option<TopAction> = None;
+        // 顶部：图标 + 文件 / 设置 / 串口 / 收发 / 分析 + 右侧 清屏 / 导出 / 录制
+        egui::TopBottomPanel::top("topbar")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 0 }))
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(theme::CARD)
+                    .corner_radius(egui::CornerRadius { nw: 15, ne: 15, sw: 0, se: 0 })
+                    .inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if let Some(tex) = &self.logo {
+                                ui.add(egui::Image::new((tex.id(), egui::vec2(26.0, 26.0))).corner_radius(7));
+                            }
+                            ui.add_space(4.0);
+
+                            let file_btn = toolbar_button("文件");
+                            egui::menu::menu_custom_button(ui, file_btn, |ui| {
+                                ui.set_min_width(200.0);
+                                if ui.button("导出当前会话日志…").clicked() {
+                                    action = Some(TopAction::ExportLog);
+                                }
+                                if ui.button("打开日志文件夹").clicked() {
+                                    action = Some(TopAction::OpenLogDir);
+                                }
+                                if ui.button("打开临时目录 (temp)").clicked() {
+                                    action = Some(TopAction::OpenTempDir);
+                                }
+                                ui.separator();
+                                if ui.button("导入设置 (config.json)…").clicked() {
+                                    action = Some(TopAction::ImportSettings);
+                                }
+                                if ui.button("导出设置 (config.json)…").clicked() {
+                                    action = Some(TopAction::ExportSettings);
+                                }
+                                ui.separator();
+                                if ui.button("导入 filter.json…").clicked() {
+                                    action = Some(TopAction::ImportFilter);
+                                }
+                                if ui.button("导出 filter.json…").clicked() {
+                                    action = Some(TopAction::ExportFilter);
+                                }
+                                if ui.button("导入 send_list.json…").clicked() {
+                                    action = Some(TopAction::ImportSendList);
+                                }
+                                if ui.button("导出 send_list.json…").clicked() {
+                                    action = Some(TopAction::ExportSendList);
+                                }
+                                ui.separator();
+                                if ui.button("清屏").clicked() {
+                                    action = Some(TopAction::Clear);
+                                }
+                            });
+                            if toolbar_btn(ui, "设置", "编码、时间戳、日志路径、显示过滤").clicked() {
+                                self.settings = SettingsDraft::from_config(&self.config);
+                                self.show_settings = true;
+                            }
+                            ui.add_space(10.0);
+                            if toolbar_toggle(ui, "串口", !self.left_collapsed, "显示 / 隐藏「串口参数」栏").clicked() {
+                                self.left_collapsed = !self.left_collapsed;
+                            }
+                            if toolbar_toggle(ui, "收发", !self.right_collapsed, "显示 / 隐藏「发送接收」栏").clicked() {
+                                self.right_collapsed = !self.right_collapsed;
+                            }
+                            if toolbar_toggle(ui, "分析", !self.ana_collapsed, "显示 / 隐藏「日志分析」框").clicked() {
+                                self.ana_collapsed = !self.ana_collapsed;
+                                self.ana_pinned = !self.ana_collapsed;
+                            }
+
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let recording = self.record.is_some();
+                                let rec_text = if recording { "■ 结束录制" } else { "● 录制" };
+                                let rec_btn = egui::Button::new(
+                                    RichText::new(rec_text).size(12.5).strong().color(if recording { theme::ERROR_FG } else { theme::WARN_FG }),
+                                )
+                                .fill(if recording { theme::ERROR_BG } else { theme::WARN_BG })
+                                .corner_radius(8)
+                                .min_size(egui::vec2(82.0, 26.0));
+                                if ui.add(rec_btn).on_hover_text("录制会另外保存一个新文件，结束后可重命名并选择保存文件夹").clicked() {
+                                    if recording {
+                                        self.finish_recording_dialog();
+                                    } else {
+                                        match self.engine.start_recording() {
+                                            Ok(st) => {
+                                                self.record = Some(st);
+                                                self.toast("开始录制（独立新文件）");
+                                            }
+                                            Err(e) => self.toast(format!("录制开启失败：{}", e)),
+                                        }
+                                    }
+                                }
+                                if toolbar_btn(ui, "导出", "导出当前会话日志文本").clicked() {
+                                    action = Some(TopAction::ExportLog);
+                                }
+                                if toolbar_btn(ui, "清屏", "清空当前会话与日志分析").clicked() {
+                                    action = Some(TopAction::Clear);
+                                }
+                            });
+                        });
+                    });
+            });
+
+        if let Some(a) = action {
+            self.run_top_action(a);
+        }
+    }
+
+    /// 连接状态药丸（显示在「当前会话」标题右侧，点击可连接 / 断开）
+    pub fn connection_pill(&mut self, ui: &mut egui::Ui) {
+        let connected = self.status.connected;
+        let pill_bg = if connected { theme::PRIMARY_SOFT } else { theme::SURFACE_HIGH };
+        let title = if connected {
+            format!("已连接 {}", self.status.port.clone().unwrap_or_default())
+        } else {
+            "未连接".to_string()
+        };
+        let hover = if connected {
+            match &self.status.settings {
+                Some(s) => s.summary(),
+                None => title.clone(),
+            }
+        } else {
+            "点击连接串口（或按左侧「打开串口」）".to_string()
+        };
+        let resp = egui::Frame::new()
+            .fill(pill_bg)
+            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)))
+            .corner_radius(9)
+            .inner_margin(egui::Margin::symmetric(9, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    // 父级为右到左布局，先放文字再放圆点，视觉上为「● 未连接」
+                    ui.label(
+                        RichText::new(title)
+                            .size(11.5)
+                            .strong()
+                            .color(if connected { theme::PRIMARY_DARK } else { theme::MUTED }),
+                    );
+                    let (dot_rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                    ui.painter().circle_filled(
+                        dot_rect.center(),
+                        4.0,
+                        if connected { theme::PRIMARY } else { theme::OUTLINE },
+                    );
+                });
+            });
+        let pill_rect = resp.response.rect;
+        let pill_id = ui.make_persistent_id("conn_pill");
+        let click = ui.interact(pill_rect, pill_id, egui::Sense::click()).on_hover_text(hover);
+        if click.clicked() {
+            self.connect_or_disconnect();
+        }
+    }
+
+    fn run_top_action(&mut self, action: TopAction) {
+        match action {
+            TopAction::ExportLog => self.export_log(),
+            TopAction::OpenLogDir => {
+                let dir = self
+                    .log
+                    .file_path
+                    .as_ref()
+                    .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
+                    .filter(|d| !d.as_os_str().is_empty())
+                    .unwrap_or_else(|| self.config.log.dir.clone());
+                self.open_dir(dir, "日志目录");
+            }
+            TopAction::OpenTempDir => {
+                let dir = getlog_core::config::portable_temp_dir();
+                self.open_dir(dir, "临时目录");
+            }
+            TopAction::ImportSettings => self.import_settings(),
+            TopAction::ExportSettings => self.export_settings(),
+            TopAction::ImportFilter => self.import_filter_file(),
+            TopAction::ExportFilter => self.export_filter_file(),
+            TopAction::ImportSendList => self.import_send_list(),
+            TopAction::ExportSendList => self.export_send_list(),
+            TopAction::Clear => {
+                self.engine.clear_frames();
+                self.frames.clear();
+                self.ana_frames.clear();
+                self.toast("已清屏");
+            }
+        }
+    }
+
+    fn open_dir(&mut self, dir: PathBuf, label: &str) {
+        if dir.as_os_str().is_empty() {
+            self.toast(format!("尚未设置{}", label));
+            return;
+        }
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            self.toast(format!("无法创建{}：{}", label, e));
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        let cmd = ("explorer", vec![dir.display().to_string()]);
+        #[cfg(target_os = "macos")]
+        let cmd = ("open", vec![dir.display().to_string()]);
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let cmd = ("xdg-open", vec![dir.display().to_string()]);
+        if let Err(e) = std::process::Command::new(cmd.0).args(&cmd.1).spawn() {
+            self.toast(format!("打开{}失败：{}", label, e));
+        }
+    }
+
+    /// 点击「结束录制」：关闭录制文件并弹出重命名 / 选文件夹窗口
+    pub fn finish_recording_dialog(&mut self) {
+        let Some(st) = self.engine.stop_recording() else {
+            self.record = None;
+            return;
+        };
+        self.record = None;
+        let from = PathBuf::from(st.file_path.clone().unwrap_or_default());
+        let stem = from
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "recording".into());
+        let default_dir = if self.config.log.dir.as_os_str().is_empty() {
+            getlog_core::config::portable_log_dir()
+        } else {
+            self.config.log.dir.clone()
+        };
+        self.rename_from = from;
+        self.rename_draft = RenameDraft {
+            name: stem,
+            dir: default_dir.display().to_string(),
+        };
+        self.show_rename = true;
+    }
+
+    fn import_settings(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("config.json")
+            .add_filter("设置文件", &["json"])
+            .pick_file()
+        else {
+            return;
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str::<AppConfig>(&text) {
+                Ok(cfg) => {
+                    let patch = ConfigPatch {
+                        port: Some(cfg.port.clone()),
+                        display: Some(cfg.display.clone()),
+                        filter: Some(cfg.filter.clone()),
+                        highlights: Some(cfg.highlights.clone()),
+                        log: Some(cfg.log.clone()),
+                        send: Some(cfg.send.clone()),
+                        auto_send: Some(cfg.auto_send.clone()),
+                    };
+                    if self.apply_patch(patch) {
+                        self.selected_port = cfg.port.name.clone();
+                        if let Err(e) = self.engine.save_config() {
+                            self.toast(format!("已导入，但写入根目录 config.json 失败：{}", e));
+                        } else {
+                            self.toast("已导入设置并保存到根目录 config.json");
+                        }
+                    }
+                }
+                Err(e) => self.toast(format!("设置格式无效：{}", e)),
+            },
+            Err(e) => self.toast(format!("读取设置失败：{}", e)),
+        }
+    }
+
+    fn export_settings(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .set_file_name("config.json")
+            .add_filter("设置文件", &["json"])
+            .save_file()
+        else {
+            return;
+        };
+        let text = serde_json::to_string_pretty(&self.engine.config()).unwrap_or_default();
+        match std::fs::write(&path, text) {
+            Ok(_) => self.toast(format!("已导出设置：{}", path.display())),
+            Err(e) => self.toast(format!("导出设置失败：{}", e)),
+        }
+    }
+
+    fn export_log(&mut self) {
+        let default_name = format!("getlog_{}.log", Local::now().format("%Y%m%d_%H%M%S"));
+        if let Some(path) = rfd::FileDialog::new()
+            .set_file_name(default_name)
+            .add_filter("日志文件", &["log", "txt"])
+            .save_file()
+        {
+            let text = self.engine.export_frames("text", 20000);
+            match std::fs::write(&path, text) {
+                Ok(_) => self.toast(format!("已导出：{}", path.display())),
+                Err(e) => self.toast(format!("导出失败：{}", e)),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum TopAction {
+    ExportLog,
+    OpenLogDir,
+    OpenTempDir,
+    ImportSettings,
+    ExportSettings,
+    ImportFilter,
+    ExportFilter,
+    ImportSendList,
+    ExportSendList,
+    Clear,
+}
+
+pub fn stat_card(ui: &mut egui::Ui, label: Option<&str>, value: &str, value_color: Color32) {
+    egui::Frame::new()
+        .fill(theme::SURFACE_HIGH)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x80)))
+        .corner_radius(9)
+        .inner_margin(egui::Margin::symmetric(8, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                // 父级为右到左布局，先数值后标签，视觉上为「RX 0 B」
+                ui.label(RichText::new(value).size(11.5).strong().color(value_color).monospace());
+                if let Some(label) = label {
+                    ui.label(RichText::new(label).size(10.5).strong().color(theme::MUTED));
+                }
+            });
+        });
+}
+
+fn toolbar_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).size(12.5).strong())
+        .fill(theme::SURFACE_HIGH)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0x90)))
+        .corner_radius(8)
+        .min_size(egui::vec2(54.0, 26.0))
+}
+
+fn toolbar_btn(ui: &mut egui::Ui, label: &str, hover: &str) -> egui::Response {
+    ui.add(toolbar_button(label)).on_hover_text(hover)
+}
+
+fn toolbar_toggle(ui: &mut egui::Ui, label: &str, active: bool, hover: &str) -> egui::Response {
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .size(12.5)
+            .strong()
+            .color(if active { theme::PRIMARY_DARK } else { theme::OUTLINE }),
+    )
+    .fill(if active { theme::PRIMARY_SOFT } else { Color32::TRANSPARENT })
+    .stroke(Stroke::new(
+        1.0_f32,
+        if active { theme::LINE } else { Color32::TRANSPARENT },
+    ))
+    .corner_radius(8)
+    .min_size(egui::vec2(54.0, 26.0));
+    ui.add(btn).on_hover_text(hover)
+}
+
+impl eframe::App for GetLogApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::from(theme::BG).to_array()
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(80));
+        self.process_events();
+        self.poll_engine();
+        self.flush_dirty();
+
+        self.update_topbar(ctx);
+        self.ui_left(ctx);
+        self.ui_right(ctx);
+        self.ui_session(ctx);
+        self.ui_modals(ctx);
+        self.ui_toast(ctx);
+
+        // 自动发送运行中
+        if self.auto_status.running {
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+}
+
+/// 中央主框背景光斑（清屏色由 clear_color 提供）
+pub fn paint_blobs(ui: &egui::Ui) {
+    let rect = ui.max_rect();
+    let p = ui.painter().with_clip_rect(rect);
+    let w = rect.width();
+    let h = rect.height();
+    let blobs: [(egui::Pos2, f32, Color32); 4] = [
+        (egui::pos2(rect.left() + w * 0.05, rect.top() + h * 0.05), h * 0.55, Color32::from_rgba_unmultiplied(0x8C, 0xCD, 0xFF, 34)),
+        (egui::pos2(rect.right() - w * 0.05, rect.top() + h * 0.05), h * 0.50, Color32::from_rgba_unmultiplied(0x85, 0xEB, 0xE0, 28)),
+        (egui::pos2(rect.left() + w * 0.05, rect.bottom() - h * 0.05), h * 0.52, Color32::from_rgba_unmultiplied(0xB0, 0xC4, 0xFF, 26)),
+        (egui::pos2(rect.right() - w * 0.05, rect.bottom() - h * 0.05), h * 0.52, Color32::from_rgba_unmultiplied(0x96, 0xEB, 0xC4, 28)),
+    ];
+    for (center, radius, color) in blobs {
+        p.circle_filled(center, radius, color);
+    }
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/getlog-icon.png"));
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    Some(ctx.load_texture("getlog_logo", color, egui::TextureOptions::LINEAR))
+}
+
+pub fn app_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/getlog-icon.png"));
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    Some(egui::IconData {
+        rgba: img.as_raw().clone(),
+        width: img.width(),
+        height: img.height(),
+    })
+}
+
+/// 开关控件
+pub fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> bool {
+    let size = egui::vec2(32.0, 18.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if response.clicked() {
+        *on = !*on;
+    }
+    let painter = ui.painter();
+    let bg = if *on { theme::PRIMARY } else { Color32::from_rgb(0xC7, 0xD7, 0xE8) };
+    painter.rect_filled(rect, 9.0, bg);
+    let r = 7.0;
+    let cx = if *on { rect.right() - r - 2.0 } else { rect.left() + r + 2.0 };
+    painter.circle_filled(egui::pos2(cx, rect.center().y), r, Color32::WHITE);
+    response.clicked()
+}

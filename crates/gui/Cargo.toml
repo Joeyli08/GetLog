@@ -1,0 +1,19 @@
+[package]
+name = "getlog-gui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+getlog-core = { path = "../core" }
+egui = "0.31"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd = "0.15"

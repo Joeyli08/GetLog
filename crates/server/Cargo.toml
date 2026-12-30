@@ -1,0 +1,20 @@
+[package]
+name = "getlog-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["embed-web"]
+# 将 web/ 前端资源嵌入 exe，实现真正单文件免安装；--web-dir 可覆盖
+embed-web = ["dep:rust-embed"]
+
+[dependencies]
+getlog-core = { path = "../core" }
+axum = { version = "0.8", features = ["ws", "json"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+rust-embed = { version = "8", optional = true }
+tracing.workspace = true

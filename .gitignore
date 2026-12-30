@@ -1,0 +1,16 @@
+# 构建产物
+/target
+/dist
+
+# 本地配置与日志（便携模式会在可执行文件旁生成）
+config/
+logs/
+*.log
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+__pycache__/
+*.pyc

@@ -1,0 +1,22 @@
+[package]
+name = "getlog-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+# Linux 上可选：启用 libudev 以获取更详细的 USB 信息；
+# 默认关闭以保证 Windows / macOS / Linux 均为免安装单文件（无系统动态库依赖）。
+libudev = ["serialport/libudev"]
+
+[dependencies]
+serialport = { version = "4", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["sync"] }
+chrono.workspace = true
+encoding_rs = "0.8"
+regex = "1"
+tracing.workspace = true
