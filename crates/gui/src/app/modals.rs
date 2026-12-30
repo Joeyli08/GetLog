@@ -16,12 +16,16 @@ impl GetLogApp {
     pub fn ui_modals(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_settings = false;
+            self.show_about = false;
             self.show_auto_add = false;
             self.show_preset_add = false;
             self.filter_edit = None;
             self.show_rename = false;
+            self.import_dialog = None;
         }
         self.settings_window(ctx);
+        self.about_window(ctx);
+        self.import_window(ctx);
         self.auto_add_window(ctx);
         self.preset_add_window(ctx);
         self.filter_edit_window(ctx);
@@ -34,6 +38,9 @@ impl GetLogApp {
         }
         let mut open = true;
         let mut do_save = false;
+        let mut do_import = false;
+        let mut do_export = false;
+        let mut do_about = false;
         let mut apply_dir = false;
         let mut result = None;
         egui::Window::new("设置")
@@ -75,22 +82,16 @@ impl GetLogApp {
                     });
                 });
 
-                ui.add_space(4.0);
+                ui.add_space(10.0);
                 ui.label(RichText::new("日志文件名模板（默认 %PORT_%Y-%m-%d_%H-%M-%S.log，后缀固定 .log）").size(11.5).strong().color(theme::MUTED));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.settings.log_pattern)
-                        .desired_width(f32::INFINITY)
-                        .font(theme::font_mono(12.0)),
-                );
+                ui.add_space(3.0);
+                styled_field(ui, &mut self.settings.log_pattern, 496.0);
 
-                ui.add_space(4.0);
+                ui.add_space(10.0);
                 ui.label(RichText::new("日志文件保存地址（Windows 默认 D:\\LOG，后缀 .log）").size(11.5).strong().color(theme::MUTED));
+                ui.add_space(3.0);
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.log_dir)
-                            .desired_width(286.0)
-                            .font(theme::font_mono(12.0)),
-                    );
+                    styled_field(ui, &mut self.settings.log_dir, 272.0);
                     if ui.button("选择文件夹…").clicked() {
                         let start = PathBuf::from(self.settings.log_dir.trim());
                         let dialog = if start.is_dir() {
@@ -116,9 +117,10 @@ impl GetLogApp {
                 } else {
                     "日志未开启（显示过滤不影响日志内容）".to_string()
                 };
+                ui.add_space(4.0);
                 ui.label(RichText::new(log_status).size(11.0).color(theme::MUTED));
 
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 ui.label(RichText::new("文件分包").size(11.5).strong().color(theme::MUTED));
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut self.settings.log_split_enabled, "启用文件分包");
@@ -169,8 +171,9 @@ impl GetLogApp {
                     }
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(10.0);
                 ui.label(RichText::new("显示过滤（逗号或分号分隔多个关键词，只影响屏幕显示）").size(11.5).strong().color(theme::MUTED));
+                ui.add_space(3.0);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.settings.filter_keywords)
@@ -195,17 +198,47 @@ impl GetLogApp {
                     ui.checkbox(&mut self.settings.log_tx, "日志包含发送内容");
                 });
 
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.scope(|ui| {
+                        ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
+                        if ui
+                            .add(egui::Button::new(RichText::new("导入").size(12.0)).min_size(egui::vec2(0.0, 24.0)))
+                            .on_hover_text("导入 config.json 设置")
+                            .clicked()
+                        {
+                            do_import = true;
+                        }
+                        if ui
+                            .add(egui::Button::new(RichText::new("导出").size(12.0)).min_size(egui::vec2(0.0, 24.0)))
+                            .on_hover_text("导出 config.json 设置")
+                            .clicked()
+                        {
+                            do_export = true;
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("保存设置").size(13.0).strong().color(Color32::WHITE))
+                                    .fill(theme::PRIMARY)
+                                    .min_size(egui::vec2(88.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            do_save = true;
+                        }
+                    });
+                });
                 ui.add_space(8.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.scope(|ui| {
+                    ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
                     if ui
-                        .add(
-                            egui::Button::new(RichText::new("保存设置").size(13.0).strong().color(Color32::WHITE))
-                                .fill(theme::PRIMARY)
-                                .min_size(egui::vec2(88.0, 30.0)),
-                        )
+                        .add(egui::Button::new(RichText::new("关于").size(12.0)).min_size(egui::vec2(0.0, 24.0)))
+                        .on_hover_text("查看 GetLog 版本与开源信息")
                         .clicked()
                     {
-                        do_save = true;
+                        do_about = true;
                     }
                 });
 
@@ -264,6 +297,17 @@ impl GetLogApp {
                 }
             });
         self.show_settings = open && !do_save;
+        if do_about {
+            self.show_settings = false;
+            self.show_about = true;
+        }
+        if do_import {
+            self.show_settings = false;
+            self.import_settings();
+        }
+        if do_export {
+            self.export_settings();
+        }
         if let Some((display, log, filter)) = result {
             if self.apply_patch(ConfigPatch {
                 display: Some(display),
@@ -275,6 +319,255 @@ impl GetLogApp {
                 self.toast("已保存设置");
             }
         }
+    }
+
+    /// 导入弹窗：先选择「选择文件」还是「粘贴文本」，支持直接粘贴 JSON 文本导入
+    fn import_window(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.import_dialog.take() else {
+            return;
+        };
+        let kind = dialog.kind;
+        let (filter_label, _) = kind.file_filter();
+        let mut open = true;
+        let mut do_file = false;
+        let mut do_paste = false;
+        let mut do_import = false;
+        let mut do_cancel = false;
+        egui::Window::new(format!("导入{}", kind.title()))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(560.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(540.0);
+                ui.label(
+                    RichText::new(format!(
+                        "请选择要导入的 {} JSON 文件，或直接粘贴 JSON 文本内容（复制后按 Ctrl+V 即可）。",
+                        kind.title()
+                    ))
+                    .size(12.0)
+                    .color(theme::MUTED),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("选择文件…").size(12.5).strong().color(Color32::WHITE),
+                            )
+                            .fill(theme::PRIMARY)
+                            .corner_radius(8)
+                            .min_size(egui::vec2(96.0, 28.0)),
+                        )
+                        .on_hover_text(format!("从磁盘选择 {} 文件导入", filter_label))
+                        .clicked()
+                    {
+                        do_file = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(RichText::new("粘贴文本").size(12.5))
+                                .corner_radius(8)
+                                .min_size(egui::vec2(96.0, 28.0)),
+                        )
+                        .on_hover_text("点击后在下方文本框内按 Ctrl+V 粘贴 JSON 文本")
+                        .clicked()
+                    {
+                        do_paste = true;
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(RichText::new("JSON 文本").size(11.5).strong().color(theme::MUTED));
+                ui.add_space(3.0);
+                let edit = ui.add(
+                    egui::TextEdit::multiline(&mut dialog.text)
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(10)
+                        .font(theme::font_mono(11.5))
+                        .hint_text("在此粘贴 JSON 文本（Ctrl+V）…"),
+                );
+                if do_paste || dialog.focus_text {
+                    edit.request_focus();
+                    dialog.focus_text = false;
+                }
+                if let Some(err) = &dialog.error {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(err).size(11.5).color(theme::ERROR_FG));
+                }
+                ui.add_space(10.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 30.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        let can_import = !dialog.text.trim().is_empty();
+                        if ui
+                            .add_enabled(
+                                can_import,
+                                egui::Button::new(
+                                    RichText::new("导入").size(12.5).strong().color(Color32::WHITE),
+                                )
+                                .fill(theme::PRIMARY)
+                                .corner_radius(8)
+                                .min_size(egui::vec2(82.0, 30.0)),
+                            )
+                            .on_hover_text("导入上方文本框中的 JSON 内容")
+                            .clicked()
+                        {
+                            do_import = true;
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("取消").size(12.5))
+                                    .corner_radius(8)
+                                    .min_size(egui::vec2(72.0, 30.0)),
+                            )
+                            .clicked()
+                        {
+                            do_cancel = true;
+                        }
+                    },
+                );
+            });
+
+        let mut keep_open = dialog.error.is_some() || open;
+        if do_cancel || !open {
+            self.import_dialog = None;
+            return;
+        }
+        if do_file {
+            match rfd::FileDialog::new()
+                .add_filter(filter_label, &["json"])
+                .pick_file()
+            {
+                Some(path) => match std::fs::read_to_string(&path) {
+                    Ok(text) => match self.apply_import_text(kind, &text) {
+                        Ok(msg) => {
+                            self.toast(msg);
+                            keep_open = false;
+                            dialog.error = None;
+                        }
+                        Err(e) => dialog.error = Some(e),
+                    },
+                    Err(e) => dialog.error = Some(format!("读取文件失败：{}", e)),
+                },
+                None => keep_open = true,
+            }
+        }
+        if do_import {
+            match self.apply_import_text(kind, &dialog.text) {
+                Ok(msg) => {
+                    self.toast(msg);
+                    keep_open = false;
+                    dialog.error = None;
+                }
+                Err(e) => dialog.error = Some(e),
+            }
+        }
+        if keep_open {
+            self.import_dialog = Some(dialog);
+        } else if dialog.error.is_some() {
+            self.import_dialog = Some(dialog);
+        } else {
+            self.import_dialog = None;
+        }
+    }
+
+    /// 关于弹窗：图标、版本、一句话介绍与可点击的开源地址
+    fn about_window(&mut self, ctx: &egui::Context) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        let mut close = false;
+        egui::Window::new("关于 GetLog")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    if let Some(tex) = &self.logo {
+                        ui.add(
+                            egui::Image::new((tex.id(), egui::vec2(68.0, 68.0)))
+                                .corner_radius(16),
+                        );
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("GetLog").size(22.0).strong());
+                    ui.add_space(6.0);
+                    let ver_text = format!("版本 {}", env!("CARGO_PKG_VERSION"));
+                    let ver_galley = ui.painter().layout_no_wrap(
+                        ver_text,
+                        egui::FontId::proportional(11.5),
+                        theme::PRIMARY_DARK,
+                    );
+                    let pill_w = ver_galley.size().x + 24.0;
+                    let (pill_area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), Sense::hover());
+                    let pill_rect = egui::Rect::from_center_size(pill_area.center(), egui::vec2(pill_w, 22.0));
+                    ui.painter().rect_filled(pill_rect, 9.0, theme::PRIMARY_SOFT);
+                    ui.painter().galley(
+                        egui::pos2(
+                            pill_rect.center().x - ver_galley.size().x / 2.0,
+                            pill_rect.center().y - ver_galley.size().y / 2.0,
+                        ),
+                        ver_galley,
+                        theme::PRIMARY_DARK,
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("基于 Rust + egui 构建的原生串口调试与日志记录工具，免安装、无依赖、开箱即用。")
+                            .size(12.5)
+                            .color(theme::MUTED),
+                    );
+                });
+                ui.add_space(12.0);
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        ui.label(RichText::new("开源地址").size(11.5).strong().color(theme::MUTED));
+                        let link = "https://github.com/Joeyli08/GetLog";
+                        let galley = ui.painter().layout_no_wrap(
+                            link.to_string(),
+                            egui::FontId::proportional(12.0),
+                            theme::PRIMARY_DARK,
+                        );
+                        let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+                        ui.painter().galley(rect.min, galley, theme::PRIMARY_DARK);
+                        ui.painter().line_segment(
+                            [
+                                egui::pos2(rect.left(), rect.bottom() + 1.5),
+                                egui::pos2(rect.right(), rect.bottom() + 1.5),
+                            ],
+                            Stroke::new(1.0_f32, theme::PRIMARY_DARK),
+                        );
+                        let resp = resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("点击在浏览器中打开开源仓库");
+                        if resp.clicked() {
+                            open_external_url(link);
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width(), 28.0),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        if ui
+                            .add(egui::Button::new(RichText::new("关闭").size(12.5)).min_size(egui::vec2(72.0, 28.0)))
+                            .clicked()
+                        {
+                            close = true;
+                        }
+                    },
+                );
+            });
+        self.show_about = open && !close;
     }
 
     fn auto_add_window(&mut self, ctx: &egui::Context) {
@@ -963,4 +1256,38 @@ fn send_format_label(f: SendFormat) -> &'static str {
         SendFormat::Text => "文本",
         SendFormat::Hex => "HEX",
     }
+}
+
+
+/// 设置页统一输入框：与编码 / 时间戳下拉框相同的白底细边框圆角风格
+fn styled_field(ui: &mut egui::Ui, value: &mut String, inner_width: f32) -> egui::Response {
+    let outer_w = inner_width + 16.0;
+    ui.allocate_ui_with_layout(
+        egui::vec2(outer_w, 28.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            theme::field_frame()
+                .show(ui, |ui| {
+                    ui.add_sized(
+                        [inner_width, 18.0],
+                        egui::TextEdit::singleline(value)
+                            .frame(false)
+                            .margin(Margin::symmetric(0, 0))
+                            .font(theme::font_mono(12.0)),
+                    )
+                })
+                .inner
+        },
+    )
+    .inner
+}
+
+fn open_external_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    let cmd = ("cmd", vec!["/C", "start", "", url]);
+    #[cfg(target_os = "macos")]
+    let cmd = ("open", vec![url]);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let cmd = ("xdg-open", vec![url]);
+    let _ = std::process::Command::new(cmd.0).args(&cmd.1).spawn();
 }

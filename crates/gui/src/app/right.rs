@@ -4,9 +4,8 @@ use std::time::Instant;
 
 use egui::{Align, Color32, CursorIcon, Layout, Margin, RichText, Sense, Shape, Stroke};
 use getlog_core::autosend::AutoSendItem;
-use getlog_core::config::ConfigPatch;
 
-use super::{FilterDraft, FilterEdit, GetLogApp, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH};
+use super::{FilterDraft, FilterEdit, GetLogApp, PANEL_GAP, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, WINDOW_PAD};
 use crate::theme;
 
 const HEADER_H: f32 = 28.0;
@@ -31,14 +30,18 @@ impl GetLogApp {
             .show_separator_line(false)
             .frame(egui::Frame::NONE.inner_margin(Margin {
                 left: 0,
-                right: 10,
+                right: WINDOW_PAD as i8,
                 top: 0,
-                bottom: 10,
+                bottom: WINDOW_PAD as i8,
             }));
         panel.show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(theme::CARD)
-                .corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 0, se: 15 })
+            let card_w = (ui.available_width() - PANEL_GAP).max(0.0);
+            let card_h = ui.available_height();
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.add_space(PANEL_GAP);
+                ui.allocate_ui_with_layout(egui::vec2(card_w, card_h), Layout::top_down(Align::Min), |ui| {
+            theme::panel_frame()
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
                     ui.set_min_height(ui.available_height());
@@ -122,7 +125,7 @@ impl GetLogApp {
                         Layout::top_down(Align::Min),
                         |ui| {
                             section_frame().show(ui, |ui| {
-                                self.acc_header(ui, 1, "自动发送", format!("{} 条", self.auto_draft.len()), "");
+                                self.acc_header(ui, 1, "自动发送", self.auto_draft.len().to_string(), "");
                                 if self.acc_auto {
                                     let bh = body_extra(hs[1]);
                                     self.auto_body(ui, bh);
@@ -145,12 +148,14 @@ impl GetLogApp {
                         },
                     );
                 });
+                });
+            });
 
-            // 左侧细分隔线：不显示任何按钮，鼠标移到线上即可拖动调整宽度，双击复位
+            // 卡片间隙中的竖直细分隔线：不显示任何按钮，鼠标移到线上即可拖动调整宽度，双击复位
             let rect = ui.max_rect();
             let handle = egui::Rect::from_min_max(
                 egui::pos2(rect.left(), rect.top()),
-                egui::pos2(rect.left() + 6.0, rect.bottom()),
+                egui::pos2(rect.left() + PANEL_GAP, rect.bottom()),
             );
             let resp = ui
                 .interact(handle, ui.id().with("right_resize"), Sense::click_and_drag())
@@ -162,12 +167,7 @@ impl GetLogApp {
             if resp.double_clicked() {
                 self.right_width = RIGHT_DEFAULT_WIDTH;
             }
-            let active = resp.hovered() || resp.dragged();
-            let x = rect.left() + 0.5;
-            ui.painter().line_segment(
-                [egui::pos2(x, rect.top() + 8.0), egui::pos2(x, rect.bottom() - 8.0)],
-                Stroke::new(1.0_f32, if active { theme::PRIMARY } else { theme::LINE }),
-            );
+            // 卡片之间保持纯留白，不绘制任何分割线；间隙区域仍可悬停拖动调整宽度
             resp.on_hover_text("拖动调整「发送接收」栏宽度，双击恢复默认").clicked();
         });
     }
@@ -299,7 +299,7 @@ impl GetLogApp {
                             edited = true;
                         }
                     });
-                    ui.add_space(2.0);
+                    ui.add_space(5.0);
                 }
                 if let Some(i) = to_delete {
                     let id = self.preset_draft.get(i).map(|p| p.id.clone());
@@ -460,7 +460,7 @@ impl GetLogApp {
                             });
                         });
                     });
-                    ui.add_space(2.0);
+                    ui.add_space(5.0);
                 }
             });
 
@@ -553,11 +553,7 @@ impl GetLogApp {
                     }
                     for (i, r) in self.filter_draft.iter_mut().enumerate() {
                         // 每条关键词单独一个圆角矩形框，便于与其他关键词区分
-                        egui::Frame::new()
-                            .fill(Color32::from_rgba_premultiplied(0xFF, 0xFF, 0xFF, 0xC8))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xB7, 0xCC, 0xE4, 0xE0)))
-                            .corner_radius(9)
-                            .inner_margin(Margin::symmetric(6, 4))
+                        theme::item_frame()
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
                                 ui.horizontal(|ui| {
@@ -660,21 +656,7 @@ impl GetLogApp {
     }
 
     pub fn import_filter_file(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("过滤文件", &["json"]).pick_file() else {
-            return;
-        };
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match getlog_core::rulefile::parse_filter_file(&text) {
-                Ok(rules) => {
-                    let count = rules.len();
-                    if self.apply_patch(ConfigPatch { highlights: Some(rules), ..Default::default() }) {
-                        self.toast(format!("已导入 {} 条过滤条件", count));
-                    }
-                }
-                Err(e) => self.toast(format!("导入失败：{}", e)),
-            },
-            Err(e) => self.toast(format!("读取文件失败：{}", e)),
-        }
+        self.open_import(super::ImportKind::Filter);
     }
 
     pub fn export_filter_file(&mut self) {
@@ -693,28 +675,7 @@ impl GetLogApp {
     }
 
     pub fn import_send_list(&mut self) {
-        let Some(path) = rfd::FileDialog::new().add_filter("发送列表", &["json"]).pick_file() else {
-            return;
-        };
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match self.engine.import_auto_send(&text) {
-                Ok((count, st)) => {
-                    self.auto_status = st;
-                    self.auto_draft = self
-                        .auto_status
-                        .items
-                        .iter()
-                        .map(|x| super::escaped_auto_item(&x.item))
-                        .collect();
-                    self.config.auto_send.items =
-                        self.auto_status.items.iter().map(|x| x.item.clone()).collect();
-                    self.auto_dirty_at = None;
-                    self.toast(format!("已导入 {} 条自动发送指令", count));
-                }
-                Err(e) => self.toast(format!("导入失败：{}", e)),
-            },
-            Err(e) => self.toast(format!("读取文件失败：{}", e)),
-        }
+        self.open_import(super::ImportKind::SendList);
     }
 
     pub fn export_send_list(&mut self) {
@@ -733,45 +694,7 @@ impl GetLogApp {
     }
 
     pub fn import_preset_file(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("固定指令", &["json"])
-            .pick_file()
-        else {
-            return;
-        };
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let parsed = match serde_json::from_str::<Vec<getlog_core::preset::PresetCommand>>(&text) {
-                    Ok(list) => Ok(list),
-                    Err(_) => match serde_json::from_str::<serde_json::Value>(&text) {
-                        Ok(v) => match v.get("presets") {
-                            Some(arr) => serde_json::from_value::<Vec<getlog_core::preset::PresetCommand>>(arr.clone())
-                                .map_err(|e| e.to_string()),
-                            None => Err("JSON 中缺少 presets 数组".to_string()),
-                        },
-                        Err(e) => Err(e.to_string()),
-                    },
-                };
-                match parsed {
-                    Ok(list) => {
-                        let count = list.len();
-                        self.preset_draft = list
-                            .into_iter()
-                            .map(|mut p| {
-                                if p.id.is_empty() {
-                                    p.id = getlog_core::preset::new_id();
-                                }
-                                super::escaped_preset(&p)
-                            })
-                            .collect();
-                        self.save_preset_draft(false);
-                        self.toast(format!("已导入 {} 条固定指令", count));
-                    }
-                    Err(e) => self.toast(format!("固定指令格式无效：{}", e)),
-                }
-            }
-            Err(e) => self.toast(format!("读取文件失败：{}", e)),
-        }
+        self.open_import(super::ImportKind::Preset);
     }
 
     pub fn export_preset_file(&mut self) {

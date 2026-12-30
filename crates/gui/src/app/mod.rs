@@ -23,11 +23,15 @@ use tokio::sync::broadcast::error::TryRecvError;
 
 use crate::theme;
 
-/// 左右栏宽度（可拖动两侧分割线调整）
-pub(crate) const LEFT_DEFAULT_WIDTH: f32 = 262.0;
-pub(crate) const LEFT_MIN_WIDTH: f32 = 170.0;
-pub(crate) const RIGHT_DEFAULT_WIDTH: f32 = 404.0;
-pub(crate) const RIGHT_MIN_WIDTH: f32 = 240.0;
+/// 三栏卡片与顶部栏之间的间距（间隙露出窗口背景）
+pub(crate) const PANEL_GAP: f32 = 12.0;
+/// 窗口四周留白
+pub(crate) const WINDOW_PAD: f32 = 10.0;
+/// 左右栏宽度（可拖动两侧分割线调整，含窗口留白与卡片间隙）
+pub(crate) const LEFT_DEFAULT_WIDTH: f32 = 274.0;
+pub(crate) const LEFT_MIN_WIDTH: f32 = 182.0;
+pub(crate) const RIGHT_DEFAULT_WIDTH: f32 = 416.0;
+pub(crate) const RIGHT_MIN_WIDTH: f32 = 252.0;
 /// 中栏最小宽度：保证「当前会话」四个字完整可见（含中栏左右内边距与左右停靠时的分割条）
 pub(crate) const MIN_CENTER_WIDTH: f32 = 104.0;
 
@@ -39,6 +43,44 @@ pub enum AnaDock {
     Bottom,
     Left,
     Right,
+}
+
+/// 导入内容类型（设置 / 过滤规则 / 自动发送列表 / 固定指令）
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    Settings,
+    Filter,
+    SendList,
+    Preset,
+}
+
+impl ImportKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Settings => "设置",
+            Self::Filter => "过滤器",
+            Self::SendList => "自动发送",
+            Self::Preset => "固定指令",
+        }
+    }
+
+    pub fn file_filter(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Settings => ("设置文件", "config.json"),
+            Self::Filter => ("过滤文件", "filter.json"),
+            Self::SendList => ("发送列表", "send_list.json"),
+            Self::Preset => ("固定指令", "preset.json"),
+        }
+    }
+}
+
+/// 导入弹窗状态：可选择文件导入，也可直接粘贴 JSON 文本导入
+pub struct ImportDialog {
+    pub kind: ImportKind,
+    pub text: String,
+    pub error: Option<String>,
+    /// 请求将焦点放到文本框（点击「粘贴文本」后）
+    pub focus_text: bool,
 }
 
 pub struct GetLogApp {
@@ -92,6 +134,7 @@ pub struct GetLogApp {
 
     // 弹窗
     pub show_settings: bool,
+    pub show_about: bool,
     pub settings: SettingsDraft,
     pub show_auto_add: bool,
     pub auto_add: AutoAddDraft,
@@ -101,6 +144,7 @@ pub struct GetLogApp {
     pub show_rename: bool,
     pub rename_draft: RenameDraft,
     pub rename_from: PathBuf,
+    pub import_dialog: Option<ImportDialog>,
 
     // 其他
     pub toast: Option<(String, Instant)>,
@@ -364,6 +408,7 @@ impl GetLogApp {
             preset_draft,
             preset_dirty_at: None,
             show_settings: false,
+            show_about: false,
             settings,
             show_auto_add: false,
             auto_add: AutoAddDraft::default(),
@@ -373,6 +418,7 @@ impl GetLogApp {
             show_rename: false,
             rename_draft: RenameDraft::default(),
             rename_from: PathBuf::new(),
+            import_dialog: None,
             toast: None,
             logo,
             last_poll: Instant::now(),
@@ -694,11 +740,15 @@ impl GetLogApp {
         let mut action: Option<TopAction> = None;
         // 顶部：图标 + 文件 / 设置 / 串口 / 收发 / 分析 + 右侧 清屏 / 导出 / 录制
         egui::TopBottomPanel::top("topbar")
-            .frame(egui::Frame::NONE.inner_margin(egui::Margin { left: 10, right: 10, top: 8, bottom: 0 }))
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                left: WINDOW_PAD as i8,
+                right: WINDOW_PAD as i8,
+                top: WINDOW_PAD as i8,
+                bottom: 8,
+            }))
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(theme::CARD)
-                    .corner_radius(egui::CornerRadius { nw: 15, ne: 15, sw: 0, se: 0 })
+                theme::panel_frame()
                     .inner_margin(egui::Margin { left: 12, right: 12, top: 6, bottom: 6 })
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -923,42 +973,106 @@ impl GetLogApp {
         self.show_rename = true;
     }
 
-    fn import_settings(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .set_file_name("config.json")
-            .add_filter("设置文件", &["json"])
-            .pick_file()
-        else {
-            return;
-        };
-        match std::fs::read_to_string(&path) {
-            Ok(text) => match serde_json::from_str::<AppConfig>(&text) {
-                Ok(cfg) => {
-                    let patch = ConfigPatch {
-                        port: Some(cfg.port.clone()),
-                        display: Some(cfg.display.clone()),
-                        filter: Some(cfg.filter.clone()),
-                        highlights: Some(cfg.highlights.clone()),
-                        log: Some(cfg.log.clone()),
-                        send: Some(cfg.send.clone()),
-                        auto_send: Some(cfg.auto_send.clone()),
-                    };
-                    if self.apply_patch(patch) {
-                        self.selected_port = cfg.port.name.clone();
-                        if let Err(e) = self.engine.save_config() {
-                            self.toast(format!("已导入，但写入根目录 config.json 失败：{}", e));
-                        } else {
-                            self.toast("已导入设置并保存到根目录 config.json");
-                        }
+    /// 打开导入弹窗（先选择文件导入，或粘贴 JSON 文本导入）
+    pub(crate) fn open_import(&mut self, kind: ImportKind) {
+        self.import_dialog = Some(ImportDialog {
+            kind,
+            text: String::new(),
+            error: None,
+            focus_text: true,
+        });
+    }
+
+    pub(crate) fn import_settings(&mut self) {
+        self.open_import(ImportKind::Settings);
+    }
+
+    /// 将粘贴或读取到的 JSON 文本按类型导入，成功返回提示文案，失败返回错误
+    pub(crate) fn apply_import_text(&mut self, kind: ImportKind, text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("内容为空，请粘贴 JSON 文本或选择文件".into());
+        }
+        match kind {
+            ImportKind::Settings => {
+                let cfg = serde_json::from_str::<AppConfig>(text)
+                    .map_err(|e| format!("设置格式无效：{}", e))?;
+                let patch = ConfigPatch {
+                    port: Some(cfg.port.clone()),
+                    display: Some(cfg.display.clone()),
+                    filter: Some(cfg.filter.clone()),
+                    highlights: Some(cfg.highlights.clone()),
+                    log: Some(cfg.log.clone()),
+                    send: Some(cfg.send.clone()),
+                    auto_send: Some(cfg.auto_send.clone()),
+                };
+                if self.apply_patch(patch) {
+                    self.selected_port = cfg.port.name.clone();
+                    if let Err(e) = self.engine.save_config() {
+                        return Ok(format!("已导入，但写入 config/config.json 失败：{}", e));
                     }
+                    Ok("已导入设置并保存到 config/config.json".into())
+                } else {
+                    Err("设置已解析，但应用失败".into())
                 }
-                Err(e) => self.toast(format!("设置格式无效：{}", e)),
-            },
-            Err(e) => self.toast(format!("读取设置失败：{}", e)),
+            }
+            ImportKind::Filter => {
+                let rules = getlog_core::rulefile::parse_filter_file(text)
+                    .map_err(|e| format!("导入失败：{}", e))?;
+                let count = rules.len();
+                if self.apply_patch(ConfigPatch { highlights: Some(rules), ..Default::default() }) {
+                    Ok(format!("已导入 {} 条过滤条件", count))
+                } else {
+                    Err("应用过滤规则失败".into())
+                }
+            }
+            ImportKind::SendList => {
+                let (count, st) = self
+                    .engine
+                    .import_auto_send(text)
+                    .map_err(|e| format!("导入失败：{}", e))?;
+                self.auto_status = st;
+                self.auto_draft = self
+                    .auto_status
+                    .items
+                    .iter()
+                    .map(|x| escaped_auto_item(&x.item))
+                    .collect();
+                self.config.auto_send.items =
+                    self.auto_status.items.iter().map(|x| x.item.clone()).collect();
+                self.auto_dirty_at = None;
+                Ok(format!("已导入 {} 条自动发送指令", count))
+            }
+            ImportKind::Preset => {
+                let parsed = match serde_json::from_str::<Vec<getlog_core::preset::PresetCommand>>(text) {
+                    Ok(list) => Ok(list),
+                    Err(_) => match serde_json::from_str::<serde_json::Value>(text) {
+                        Ok(v) => match v.get("presets") {
+                            Some(arr) => serde_json::from_value::<Vec<getlog_core::preset::PresetCommand>>(arr.clone())
+                                .map_err(|e| e.to_string()),
+                            None => Err("JSON 中缺少 presets 数组".to_string()),
+                        },
+                        Err(e) => Err(e.to_string()),
+                    },
+                };
+                let list = parsed.map_err(|e| format!("固定指令格式无效：{}", e))?;
+                let count = list.len();
+                self.preset_draft = list
+                    .into_iter()
+                    .map(|mut p| {
+                        if p.id.is_empty() {
+                            p.id = getlog_core::preset::new_id();
+                        }
+                        escaped_preset(&p)
+                    })
+                    .collect();
+                self.save_preset_draft(false);
+                Ok(format!("已导入 {} 条固定指令", count))
+            }
         }
     }
 
-    fn export_settings(&mut self) {
+    pub(crate) fn export_settings(&mut self) {
         let Some(path) = rfd::FileDialog::new()
             .set_file_name("config.json")
             .add_filter("设置文件", &["json"])
@@ -1077,22 +1191,6 @@ impl eframe::App for GetLogApp {
 }
 
 /// 中央主框背景光斑（清屏色由 clear_color 提供）
-pub fn paint_blobs(ui: &egui::Ui) {
-    let rect = ui.max_rect();
-    let p = ui.painter().with_clip_rect(rect);
-    let w = rect.width();
-    let h = rect.height();
-    let blobs: [(egui::Pos2, f32, Color32); 4] = [
-        (egui::pos2(rect.left() + w * 0.05, rect.top() + h * 0.05), h * 0.55, Color32::from_rgba_unmultiplied(0x8C, 0xCD, 0xFF, 34)),
-        (egui::pos2(rect.right() - w * 0.05, rect.top() + h * 0.05), h * 0.50, Color32::from_rgba_unmultiplied(0x85, 0xEB, 0xE0, 28)),
-        (egui::pos2(rect.left() + w * 0.05, rect.bottom() - h * 0.05), h * 0.52, Color32::from_rgba_unmultiplied(0xB0, 0xC4, 0xFF, 26)),
-        (egui::pos2(rect.right() - w * 0.05, rect.bottom() - h * 0.05), h * 0.52, Color32::from_rgba_unmultiplied(0x96, 0xEB, 0xC4, 28)),
-    ];
-    for (center, radius, color) in blobs {
-        p.circle_filled(center, radius, color);
-    }
-}
-
 fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     let bytes = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/getlog-icon.png"));
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();

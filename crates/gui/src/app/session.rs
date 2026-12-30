@@ -5,7 +5,7 @@ use egui::{Align, Color32, CursorIcon, FontId, Layout, Margin, RichText, Sense, 
 use getlog_core::config::ConfigPatch;
 use getlog_core::models::{Direction, DisplayMode, LogFrame, TimestampFormat};
 
-use super::{stat_card, toggle_switch, AnaDock, GetLogApp};
+use super::{stat_card, toggle_switch, AnaDock, GetLogApp, WINDOW_PAD};
 use crate::theme;
 
 const HEADER_H: f32 = 30.0;
@@ -14,18 +14,18 @@ const SPLITTER_W: f32 = 20.0;
 
 impl GetLogApp {
     pub fn ui_session(&mut self, ctx: &egui::Context) {
+        let pad = WINDOW_PAD as i8;
+        let left_margin = if self.left_collapsed { pad } else { 0 };
+        let right_margin = if self.right_collapsed { pad } else { 0 };
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.inner_margin(Margin {
-                left: 0,
-                right: 0,
+                left: left_margin,
+                right: right_margin,
                 top: 0,
-                bottom: 10,
+                bottom: pad,
             }))
             .show(ctx, |ui| {
-                super::paint_blobs(ui);
-                egui::Frame::new()
-                    .fill(theme::CARD)
-                    .corner_radius(0)
+                theme::panel_frame()
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
                         ui.set_min_height(ui.available_height());
@@ -59,6 +59,8 @@ impl GetLogApp {
 
     /// 上下停靠：当前会话与日志分析上下分布，中间一条可拖动水平分割线
     fn session_vertical(&mut self, ui: &mut egui::Ui, w: f32, total_h: f32) {
+        // 高度已在下方精确分配，清掉纵向默认间距，避免内容溢出把卡片撑高
+        ui.spacing_mut().item_spacing.y = 0.0;
         let content_total = (total_h - HEADER_H * 2.0 - SPLITTER_H - 4.0).max(140.0);
         let min_ratio = (80.0 / content_total).min(0.45);
         let max_ratio = 1.0 - min_ratio;

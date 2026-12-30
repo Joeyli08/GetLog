@@ -4,7 +4,7 @@ use egui::{Align, Color32, CursorIcon, Layout, Margin, RichText, Sense, Shape, S
 use getlog_core::config::ConfigPatch;
 use getlog_core::models::{DataBits, FlowControl, LineEnding, Parity, SendFormat, StopBits};
 
-use super::{GetLogApp, LEFT_DEFAULT_WIDTH, LEFT_MIN_WIDTH};
+use super::{GetLogApp, LEFT_DEFAULT_WIDTH, LEFT_MIN_WIDTH, PANEL_GAP, WINDOW_PAD};
 use crate::theme;
 
 impl GetLogApp {
@@ -20,15 +20,16 @@ impl GetLogApp {
             .exact_width(self.left_width)
             .show_separator_line(false)
             .frame(egui::Frame::NONE.inner_margin(Margin {
-                left: 10,
+                left: WINDOW_PAD as i8,
                 right: 0,
                 top: 0,
-                bottom: 10,
+                bottom: WINDOW_PAD as i8,
             }));
         side.show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(theme::CARD)
-                .corner_radius(egui::CornerRadius { nw: 0, ne: 0, sw: 15, se: 0 })
+            let card_w = (ui.available_width() - PANEL_GAP).max(0.0);
+            let card_h = ui.available_height();
+            ui.allocate_ui_with_layout(egui::vec2(card_w, card_h), Layout::top_down(Align::Min), |ui| {
+            theme::panel_frame()
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.set_min_height(ui.available_height());
@@ -105,7 +106,8 @@ impl GetLogApp {
                             ui.add_sized([48.0, 22.0], egui::Label::new(RichText::new("波特率").size(12.0).color(theme::MUTED)));
                             let cur = self.config.port.baud_rate;
                             let combo_w = full_w - 56.0;
-                            let edit_w = combo_w - 24.0;
+                            // 预留标签 48 + 两处水平间距 + 下拉按钮 24，避免整行把卡片撑宽
+                            let edit_w = (full_w - 86.0).max(40.0);
                             let resp = ui.add_sized(
                                 [edit_w, 22.0],
                                 egui::TextEdit::singleline(&mut self.baud_text)
@@ -288,11 +290,12 @@ impl GetLogApp {
                         });
                     });
                 });
+            });
 
-            // 右侧细分隔线：不显示任何按钮，鼠标移到线上即可拖动调整宽度，双击复位
+            // 卡片间隙中的竖直细分隔线：不显示按钮，鼠标移到线上即可拖动调整宽度，双击复位
             let rect = ui.max_rect();
             let handle = egui::Rect::from_min_max(
-                egui::pos2(rect.right() - 6.0, rect.top()),
+                egui::pos2(rect.right() - PANEL_GAP, rect.top()),
                 egui::pos2(rect.right(), rect.bottom()),
             );
             let resp = ui
@@ -305,12 +308,7 @@ impl GetLogApp {
             if resp.double_clicked() {
                 self.left_width = LEFT_DEFAULT_WIDTH;
             }
-            let active = resp.hovered() || resp.dragged();
-            let x = rect.right() - 0.5;
-            ui.painter().line_segment(
-                [egui::pos2(x, rect.top() + 8.0), egui::pos2(x, rect.bottom() - 8.0)],
-                Stroke::new(1.0_f32, if active { theme::PRIMARY } else { theme::LINE }),
-            );
+            // 卡片之间保持纯留白，不绘制任何分割线；间隙区域仍可悬停拖动调整宽度
             resp.on_hover_text("拖动调整「串口参数」栏宽度，双击恢复默认").clicked();
         });
     }

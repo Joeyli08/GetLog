@@ -14,7 +14,7 @@ use crate::autosend::{
 };
 use crate::codec::{append_line_ending, decode_bytes, encode_text, format_hex, parse_hex};
 use crate::config::{
-    default_config_path, is_writable_dir, legacy_config_path, portable_log_dir, portable_temp_dir,
+    default_config_path, is_writable_dir, legacy_config_paths, portable_log_dir, portable_temp_dir,
     AppConfig, ConfigPatch, DisplayConfig,
 };
 use crate::error::{CoreError, Result};
@@ -100,14 +100,15 @@ pub struct SerialEngine {
 impl SerialEngine {
     pub fn new(config_path: Option<PathBuf>) -> Result<Arc<Self>> {
         let path = config_path.unwrap_or_else(default_config_path);
-        // 首次运行：从旧版 config/getlog.json 迁移到根目录 config.json
+        // 首次运行：自动从旧版位置（exe 根目录 config.json / config/getlog.json）
+        // 迁移到新的 config/config.json，旧文件保留不删除
         if !path.exists() {
-            let legacy = legacy_config_path();
-            if legacy.exists() {
-                if let Ok(text) = std::fs::read_to_string(&legacy) {
+            for legacy in legacy_config_paths() {
+                if legacy != path && legacy.exists() {
                     let cfg = AppConfig::load_or_default(&legacy);
-                    let _ = text;
-                    let _ = cfg.save(&path);
+                    if cfg.save(&path).is_ok() {
+                        break;
+                    }
                 }
             }
         }
@@ -123,7 +124,7 @@ impl SerialEngine {
         cfg.log.auto_start_on_connect = true;
         let _ = std::fs::create_dir_all(&cfg.log.dir);
         let _ = std::fs::create_dir_all(&portable_temp_dir());
-        // 首次运行即生成根目录 config.json，便于直接拷贝迁移设置
+        // 首次运行即生成 config/config.json，便于直接拷贝迁移设置
         if !path.exists() {
             let _ = cfg.save(&path);
         }

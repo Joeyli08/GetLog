@@ -36,7 +36,7 @@ struct Cli {
     #[arg(long, global = true)]
     no_open: bool,
 
-    /// 配置文件路径（默认便携模式：exe 同目录 config/getlog.json）
+    /// 配置文件路径（默认便携模式：exe 同目录 config/config.json）
     #[arg(long, global = true)]
     config: Option<PathBuf>,
 

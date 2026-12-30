@@ -342,24 +342,29 @@ fn dirs_fallback() -> Option<PathBuf> {
     }
 }
 
-/// 便携配置文件：优先使用 exe 同目录根目录的 `config.json`，
+/// 便携配置文件：放在软件目录 `config/config.json`（exe 同目录的 config 文件夹），
 /// 便于用户直接拷贝该文件到另一台电脑替换即可带走全部设置；
-/// 根目录不可写时回退到 `config/getlog.json`。
+/// 软件目录不可写时回退到系统用户配置目录下的 `config.json`。
 pub fn default_config_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let root = parent.join("config.json");
-            if root.exists() || is_writable_dir(parent) {
-                return root;
-            }
-        }
-    }
-    portable_config_dir().join("getlog.json")
+    portable_config_dir().join("config.json")
 }
 
-/// 旧版 `config/getlog.json` 路径（用于迁移）
-pub fn legacy_config_path() -> PathBuf {
-    portable_config_dir().join("getlog.json")
+/// 旧版配置文件位置（仅用于首次运行自动迁移，不会删除旧文件）：
+/// 1. exe 同目录根目录的 `config.json`
+/// 2. 老版 `config/getlog.json`
+pub fn legacy_config_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            paths.push(parent.join("config.json"));
+            paths.push(parent.join("config").join("getlog.json"));
+        }
+    }
+    let old = portable_config_dir().join("getlog.json");
+    if !paths.contains(&old) {
+        paths.push(old);
+    }
+    paths
 }
 
 impl AppConfig {

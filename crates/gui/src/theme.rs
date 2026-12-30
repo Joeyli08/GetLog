@@ -156,13 +156,30 @@ pub fn install_style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// 列表里的紧凑条目卡片
+/// 列表里的紧凑条目卡片（固定指令 / 自动发送 / 过滤器共用，单个条目单独一条圆角框）
 pub fn item_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_rgba_premultiplied(0xFF, 0xFF, 0xFF, 0x8C))
-        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xC7, 0xD7, 0xE8, 0xB0)))
+        .fill(Color32::from_rgba_premultiplied(0xFF, 0xFF, 0xFF, 0xC8))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgba_premultiplied(0xB7, 0xCC, 0xE4, 0xE0)))
         .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(7, 6))
+        .inner_margin(Margin::symmetric(6, 4))
+}
+
+/// 设置页输入框样式（与编码、时间戳下拉框保持一致的白底细边框圆角风格）
+pub fn field_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::from_rgb(0xF4, 0xF9, 0xFF))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xAD, 0xC2, 0xDA)))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(8, 5))
+}
+
+/// 顶层独立圆角卡片框（顶部工具栏 / 串口参数 / 当前会话+日志分析 / 发送接收）
+pub fn panel_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xD2, 0xE0, 0xF0)))
+        .corner_radius(CornerRadius::same(14))
 }
 
 /// 各功能区（串口设置 / 发送设置 / 固定指令 / 自动发送 / 过滤器）的独立矩形框
