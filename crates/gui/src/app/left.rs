@@ -262,7 +262,11 @@ impl GetLogApp {
                         let col_w = (full_w - 8.0) / 2.0;
                         let p = self.config.port.clone();
                         let mut new_p = p.clone();
-                        ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 44.0),
+                            Layout::left_to_right(Align::Min),
+                            |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             ui.allocate_ui_with_layout(egui::vec2(col_w, 44.0), Layout::top_down(Align::Min), |ui| {
                                 ui.label(RichText::new("数据位").size(11.0).color(theme::MUTED));
                                 egui::ComboBox::from_id_salt("bits_combo")
@@ -290,7 +294,11 @@ impl GetLogApp {
                                     });
                             });
                         });
-                        ui.horizontal(|ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 44.0),
+                            Layout::left_to_right(Align::Min),
+                            |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
                             ui.allocate_ui_with_layout(egui::vec2(col_w, 44.0), Layout::top_down(Align::Min), |ui| {
                                 ui.label(RichText::new("校验位").size(11.0).color(theme::MUTED));
                                 egui::ComboBox::from_id_salt("parity_combo")
