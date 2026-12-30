@@ -1,5 +1,7 @@
 //! 右栏：发送接收（发送输入 + 固定指令 / 自动发送 / 过滤器 三个独立圆角区块）
 
+use std::collections::HashMap;
+use std::thread;
 use std::time::Instant;
 
 use egui::{Align, Color32, CursorIcon, Layout, Margin, RichText, Sense, Shape, Stroke};
@@ -11,15 +13,47 @@ use crate::theme;
 const HEADER_H: f32 = 28.0;
 const CARD_GAP: f32 = 6.0;
 const CARD_PAD: f32 = 16.0;
+/// 列表条目超过该数量时改用虚拟滚动，避免全部条目每帧绘制
+const VIRTUAL_LIST_THRESHOLD: usize = 60;
+const PRESET_ROW_H: f32 = 68.0;
+const AUTO_ROW_H: f32 = 94.0;
+const FILTER_ROW_H: f32 = 40.0;
 
 fn section_frame() -> egui::Frame {
     theme::section_frame()
 }
 
-/// 底部按钮行高度：窄栏放不下时自动换行，预留两行空间
-fn footer_height(avail_width: f32, buttons: usize) -> f32 {
-    let need = buttons as f32 * 38.0 + (buttons.saturating_sub(1)) as f32 * 8.0;
-    if avail_width < need { 58.0 } else { 30.0 }
+/// 底部按钮行高度：按实际文字宽度模拟换行，避免硬编码估算失配
+fn footer_height(ui: &egui::Ui, labels: &[&str]) -> f32 {
+    let avail = ui.available_width();
+    let font = egui::FontId::proportional(12.0);
+    let mut lines = 1usize;
+    let mut x = 0.0f32;
+    for label in labels {
+        let galley = ui
+            .painter()
+            .layout_no_wrap((*label).to_owned(), font.clone(), theme::TEXT);
+        let w = galley.size().x + 14.0; // 按钮左右内边距 7×2
+        if x > 0.0 && x + 8.0 + w > avail {
+            lines += 1;
+            x = w;
+        } else {
+            if x > 0.0 {
+                x += 8.0;
+            }
+            x += w;
+        }
+    }
+    30.0 + (lines.saturating_sub(1)) as f32 * 28.0
+}
+
+/// 单行列表条目的操作结果
+#[derive(Default)]
+struct RowAction {
+    edited: bool,
+    send: bool,
+    delete: bool,
+    open: bool,
 }
 
 impl GetLogApp {
@@ -118,7 +152,7 @@ impl GetLogApp {
                         |ui| {
                             section_frame().show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                self.acc_header(ui, 0, "固定指令", self.preset_draft.len().to_string(), "");
+                                self.acc_header(ui, 0, "固定指令", self.preset_draft.len(), "");
                                 if self.acc_preset {
                                     let bh = body_extra(hs[0]);
                                     self.preset_body(ui, bh);
@@ -133,7 +167,7 @@ impl GetLogApp {
                         |ui| {
                             section_frame().show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                self.acc_header(ui, 1, "自动发送", self.auto_draft.len().to_string(), "");
+                                self.acc_header(ui, 1, "自动发送", self.auto_draft.len(), "");
                                 if self.acc_auto {
                                     let bh = body_extra(hs[1]);
                                     self.auto_body(ui, bh);
@@ -148,7 +182,7 @@ impl GetLogApp {
                         |ui| {
                             section_frame().show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                self.acc_header(ui, 2, "过滤器", self.filter_draft.len().to_string(), "");
+                                self.acc_header(ui, 2, "过滤器", self.filter_draft.len(), "");
                                 if self.acc_filter {
                                     let bh = body_extra(hs[2]);
                                     self.filter_body(ui, bh);
@@ -181,7 +215,7 @@ impl GetLogApp {
         });
     }
 
-    fn acc_header(&mut self, ui: &mut egui::Ui, idx: usize, title: &str, badge: String, sub: &str) {
+    fn acc_header(&mut self, ui: &mut egui::Ui, idx: usize, title: &str, badge_num: usize, sub: &str) {
         let open = match idx {
             0 => self.acc_preset,
             1 => self.acc_auto,
@@ -190,7 +224,7 @@ impl GetLogApp {
         let w = ui.available_width();
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, HEADER_H - 4.0), Sense::click());
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-        let painter = ui.painter();
+        let painter = ui.painter().clone();
         let center_y = rect.center().y;
         // 折叠箭头（三角）
         let cx = rect.left() + 7.0;
@@ -208,27 +242,70 @@ impl GetLogApp {
             ]
         };
         painter.add(Shape::convex_polygon(tri, theme::MUTED, Stroke::NONE));
-        // 标题
-        let title_pos = egui::pos2(rect.left() + 18.0, center_y);
-        let title_galley = ui.painter().layout_no_wrap(title.to_string(), egui::FontId::proportional(12.5), theme::TEXT);
+        // 标题：按标题文本缓存布局结果，避免每帧重新排版
+        let cache = &mut self.acc_cache[idx];
+        let title_galley = match &cache.title {
+            Some((t, g)) if t == title => g.clone(),
+            _ => {
+                let g = painter.layout_no_wrap(
+                    title.to_owned(),
+                    egui::FontId::proportional(12.5),
+                    theme::TEXT,
+                );
+                cache.title = Some((title.to_owned(), g.clone()));
+                g
+            }
+        };
         let title_w = title_galley.size().x;
-        ui.painter().galley(egui::pos2(title_pos.x, center_y - title_galley.size().y / 2.0), title_galley, theme::TEXT);
-        // 徽标
-        let badge_galley = ui.painter().layout_no_wrap(badge.clone(), theme::font_mono(10.5), theme::MUTED);
-        let bw = badge_galley.size().x + 10.0;
+        painter.galley(
+            egui::pos2(rect.left() + 18.0, center_y - title_galley.size().y / 2.0),
+            title_galley,
+            theme::TEXT,
+        );
+        // 徽标：数量未变化时复用布局
+        let (badge_galley, bw) = match &cache.badge {
+            Some((n, g, bw)) if *n == badge_num => (g.clone(), *bw),
+            _ => {
+                let g = painter.layout_no_wrap(
+                    badge_num.to_string(),
+                    theme::font_mono(10.5),
+                    theme::MUTED,
+                );
+                let bw = g.size().x + 10.0;
+                cache.badge = Some((badge_num, g.clone(), bw));
+                (g, bw)
+            }
+        };
         let bx = rect.left() + 18.0 + title_w + 7.0;
         let brect = egui::Rect::from_min_size(egui::pos2(bx, center_y - 9.0), egui::vec2(bw, 18.0));
-        ui.painter().rect_filled(brect, 6.0, theme::SURFACE_HIGH);
-        ui.painter().galley(egui::pos2(bx + 5.0, center_y - badge_galley.size().y / 2.0), badge_galley, theme::MUTED);
-        // 右侧说明
-        let sub_galley = ui.painter().layout_no_wrap(sub.to_string(), egui::FontId::proportional(10.5), theme::OUTLINE);
-        let sw = sub_galley.size().x;
-        if bx + bw + 10.0 + sw < rect.right() {
-            ui.painter().galley(
-                egui::pos2(rect.right() - sw - 2.0, center_y - sub_galley.size().y / 2.0),
-                sub_galley,
-                theme::OUTLINE,
-            );
+        painter.rect_filled(brect, 6.0, theme::SURFACE_HIGH);
+        painter.galley(
+            egui::pos2(bx + 5.0, center_y - badge_galley.size().y / 2.0),
+            badge_galley,
+            theme::MUTED,
+        );
+        // 右侧说明（空字符串直接跳过排版）
+        if !sub.is_empty() {
+            let sub_galley = match &cache.sub {
+                Some((s, g)) if s == sub => g.clone(),
+                _ => {
+                    let g = painter.layout_no_wrap(
+                        sub.to_owned(),
+                        egui::FontId::proportional(10.5),
+                        theme::OUTLINE,
+                    );
+                    cache.sub = Some((sub.to_owned(), g.clone()));
+                    g
+                }
+            };
+            let sw = sub_galley.size().x;
+            if bx + bw + 10.0 + sw < rect.right() {
+                painter.galley(
+                    egui::pos2(rect.right() - sw - 2.0, center_y - sub_galley.size().y / 2.0),
+                    sub_galley,
+                    theme::OUTLINE,
+                );
+            }
         }
         if resp.clicked() {
             match idx {
@@ -241,84 +318,75 @@ impl GetLogApp {
 
     // ---------- 固定指令 ----------
     fn preset_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        let footer_h = footer_height(ui.available_width(), 3);
+        let footer_h = footer_height(ui, &["添加", "导入", "导出"]);
         let list_h = (height - footer_h).max(20.0);
         let mut send_id: Option<String> = None;
-        let mut del_id: Option<String> = None;
+        let mut delete_idx: Option<usize> = None;
         let mut edited = false;
-
-        egui::ScrollArea::vertical()
-            .id_salt("preset_scroll")
-            .max_height(list_h)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.preset_draft.is_empty() {
+        {
+            let draft = &mut self.preset_draft;
+            let make_scroll = || {
+                egui::ScrollArea::vertical()
+                    .id_salt("preset_scroll")
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+            };
+            if draft.is_empty() {
+                make_scroll().show(ui, |ui| {
                     ui.add_space(14.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("暂无固定指令。点击下方「添加」创建常用命令。").size(12.0).color(theme::OUTLINE));
                     });
-                }
-                let mut to_delete: Option<usize> = None;
-                for (i, p) in self.preset_draft.iter_mut().enumerate() {
-                    theme::item_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            let name_w = (ui.available_width() - 96.0).max(60.0);
-                            if ui
-                                .add_sized(
-                                    [name_w, 24.0],
-                                    egui::TextEdit::singleline(&mut p.title)
-                                        .font(egui::FontId::proportional(12.5))
-                                        .margin(Margin::symmetric(5, 4)),
-                                )
-                                .changed()
-                            {
-                                edited = true;
-                            }
-                            let fmt_tag = if p.format == getlog_core::models::SendFormat::Hex { "HEX" } else { "文本" };
-                            ui.add(egui::Label::new(RichText::new(fmt_tag).size(10.0).color(theme::MUTED)));
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("发送").size(11.5).strong().color(theme::PRIMARY_DARK))
-                                        .fill(theme::PRIMARY_SOFT)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(38.0, 22.0)),
-                                )
-                                .clicked()
-                            {
-                                send_id = Some(p.id.clone());
-                            }
-                            if ui
-                                .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false).min_size(egui::vec2(18.0, 22.0)))
-                                .on_hover_text("删除")
-                                .clicked()
-                            {
-                                to_delete = Some(i);
-                            }
-                        });
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 24.0],
-                                egui::TextEdit::singleline(&mut p.content)
-                                    .font(theme::font_mono(12.0))
-                                    .margin(Margin::symmetric(5, 4)),
+                });
+            } else if draft.len() > VIRTUAL_LIST_THRESHOLD {
+                // 条目很多时使用虚拟滚动，只绘制视口内的条目
+                ui.spacing_mut().item_spacing.y = 5.0;
+                make_scroll().show_rows(ui, PRESET_ROW_H, draft.len(), |ui, range| {
+                    for i in range {
+                        let p = &mut draft[i];
+                        let act = ui
+                            .allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), PRESET_ROW_H),
+                                Layout::top_down(Align::Min),
+                                |ui| preset_row_ui(ui, p),
                             )
-                            .changed()
-                        {
+                            .inner;
+                        if act.edited {
                             edited = true;
                         }
-                    });
-                    ui.add_space(5.0);
-                }
-                if let Some(i) = to_delete {
-                    let id = self.preset_draft.get(i).map(|p| p.id.clone());
-                    self.preset_draft.remove(i);
-                    self.preset_dirty_at = Some(Instant::now());
-                    self.save_preset_draft(false);
-                    del_id = id;
-                }
-            });
-        let _ = del_id;
+                        if act.send {
+                            send_id = Some(p.id.clone());
+                        }
+                        if act.delete {
+                            delete_idx = Some(i);
+                        }
+                    }
+                });
+            } else {
+                make_scroll().show(ui, |ui| {
+                    for (i, p) in draft.iter_mut().enumerate() {
+                        let act = preset_row_ui(ui, p);
+                        if act.edited {
+                            edited = true;
+                        }
+                        if act.send {
+                            send_id = Some(p.id.clone());
+                        }
+                        if act.delete {
+                            delete_idx = Some(i);
+                        }
+                        ui.add_space(5.0);
+                    }
+                });
+            }
+        }
+        if let Some(i) = delete_idx {
+            if i < self.preset_draft.len() {
+                self.preset_draft.remove(i);
+            }
+            self.preset_dirty_at = Some(Instant::now());
+            self.save_preset_draft(false);
+        }
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
@@ -341,137 +409,112 @@ impl GetLogApp {
             }
         });
 
-        if let Some(id) = send_id {
-            match self.engine.send_preset(&id) {
-                Ok(_) => {}
-                Err(e) => self.toast(format!("发送失败：{}", e)),
-            }
-        }
         if edited {
             self.preset_dirty_at = Some(Instant::now());
+        }
+        if let Some(id) = send_id {
+            // 固定指令可能带最长 60 秒延时，放到后台线程发送，避免卡住界面
+            let delay = self
+                .preset_draft
+                .iter()
+                .find(|p| p.id == id)
+                .map(|p| p.delay_ms)
+                .unwrap_or(0);
+            if delay > 0 {
+                self.toast(format!("{} ms 后发送固定指令…", delay));
+            }
+            let engine = self.engine.clone();
+            let tx = self.bg_tx.clone();
+            let repaint = self.repaint_handle();
+            let spawned = thread::Builder::new()
+                .name("getlog-preset-send".into())
+                .spawn(move || {
+                    if let Err(e) = engine.send_preset(&id) {
+                        let _ = tx.send(super::BgMsg::Toast(format!("发送失败：{}", e)));
+                    }
+                    if let Some(c) = repaint {
+                        c.request_repaint();
+                    }
+                });
+            if let Err(e) = spawned {
+                self.toast(format!("发送失败：{}", e));
+            }
         }
     }
 
     // ---------- 自动发送 ----------
     fn auto_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        let footer_h = footer_height(ui.available_width(), 5);
+        let footer_h = footer_height(ui, &["添加", "导入", "导出", "开始", "清空"]);
         let list_h = (height - footer_h).max(20.0);
         let mut send_id: Option<String> = None;
         let mut edited = false;
         let mut delete_idx: Option<usize> = None;
-        // 直接借用当前状态列表，避免每帧克隆所有 id
-        let status_items = &self.auto_status.items;
-        let running = self.auto_status.running;
-
-        egui::ScrollArea::vertical()
-            .id_salt("auto_scroll")
-            .max_height(list_h)
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                if self.auto_draft.is_empty() {
+        {
+            let running = self.auto_status.running;
+            // 状态查找改为哈希表，避免条目多时每行线性扫描（O(n²)）
+            let status_map: HashMap<&str, (u32, bool)> = self
+                .auto_status
+                .items
+                .iter()
+                .map(|x| (x.item.id.as_str(), (x.sent, x.done)))
+                .collect();
+            let draft = &mut self.auto_draft;
+            let make_scroll = || {
+                egui::ScrollArea::vertical()
+                    .id_salt("auto_scroll")
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+            };
+            if draft.is_empty() {
+                make_scroll().show(ui, |ui| {
                     ui.add_space(14.0);
                     ui.vertical_centered(|ui| {
                         ui.label(RichText::new("暂无自动发送条目。点「导入」选择 send_list.json，或点「添加」新建。").size(12.0).color(theme::OUTLINE));
                     });
-                }
-                for (i, it) in self.auto_draft.iter_mut().enumerate() {
-                    theme::item_frame().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            if ui.checkbox(&mut it.enabled, "").changed() {
-                                edited = true;
-                            }
-                            let name_w = (ui.available_width() - 74.0).max(60.0);
-                            if ui
-                                .add_sized(
-                                    [name_w, 24.0],
-                                    egui::TextEdit::singleline(&mut it.name)
-                                        .font(egui::FontId::proportional(12.5))
-                                        .margin(Margin::symmetric(5, 4)),
-                                )
-                                .changed()
-                            {
-                                edited = true;
-                            }
-                            if ui
-                                .add(
-                                    egui::Button::new(RichText::new("发送").size(11.5).strong().color(theme::PRIMARY_DARK))
-                                        .fill(theme::PRIMARY_SOFT)
-                                        .corner_radius(6)
-                                        .min_size(egui::vec2(38.0, 22.0)),
-                                )
-                                .clicked()
-                            {
-                                send_id = Some(it.id.clone());
-                            }
-                            if ui
-                                .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false).min_size(egui::vec2(18.0, 22.0)))
-                                .on_hover_text("删除")
-                                .clicked()
-                            {
-                                delete_idx = Some(i);
-                            }
-                        });
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 24.0],
-                                egui::TextEdit::singleline(&mut it.content)
-                                    .font(theme::font_mono(12.0))
-                                    .margin(Margin::symmetric(5, 4)),
+                });
+            } else if draft.len() > VIRTUAL_LIST_THRESHOLD {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                make_scroll().show_rows(ui, AUTO_ROW_H, draft.len(), |ui, range| {
+                    for i in range {
+                        let it = &mut draft[i];
+                        let st = status_map.get(it.id.as_str()).copied();
+                        let act = ui
+                            .allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), AUTO_ROW_H),
+                                Layout::top_down(Align::Min),
+                                |ui| auto_row_ui(ui, it, st, running),
                             )
-                            .changed()
-                        {
+                            .inner;
+                        if act.edited {
                             edited = true;
                         }
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("间隔").size(11.0).color(theme::MUTED));
-                            if ui
-                                .add(
-                                    egui::DragValue::new(&mut it.interval_ms)
-                                        .range(10..=600_000)
-                                        .speed(10.0)
-                                        .suffix(" ms"),
-                                )
-                                .changed()
-                            {
-                                edited = true;
-                            }
-                            ui.label(RichText::new("次数").size(11.0).color(theme::MUTED));
-                            if ui
-                                .add(egui::DragValue::new(&mut it.repeat).range(0..=999_999).speed(1.0))
-                                .on_hover_text("0 表示不限次数")
-                                .changed()
-                            {
-                                edited = true;
-                            }
-                            let st = status_items
-                                .iter()
-                                .find(|x| x.item.id == it.id)
-                                .map(|x| (x.sent, x.done));
-                            let (txt, color) = match st {
-                                Some((sent, done)) => {
-                                    if !it.enabled {
-                                        ("已停用".to_string(), theme::MUTED)
-                                    } else if done {
-                                        (format!("已完成 {} 次", sent), theme::MUTED)
-                                    } else if running {
-                                        (format!("运行中 · 已发 {}", sent), theme::TEAL_TEXT)
-                                    } else if sent > 0 {
-                                        (format!("已发 {} 次", sent), theme::MUTED)
-                                    } else {
-                                        ("待机".to_string(), theme::MUTED)
-                                    }
-                                }
-                                None => ("待机".to_string(), theme::MUTED),
-                            };
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(RichText::new(txt).size(10.5).color(color).strong());
-                            });
-                        });
-                    });
-                    ui.add_space(5.0);
-                }
-            });
+                        if act.send {
+                            send_id = Some(it.id.clone());
+                        }
+                        if act.delete {
+                            delete_idx = Some(i);
+                        }
+                    }
+                });
+            } else {
+                make_scroll().show(ui, |ui| {
+                    for (i, it) in draft.iter_mut().enumerate() {
+                        let st = status_map.get(it.id.as_str()).copied();
+                        let act = auto_row_ui(ui, it, st, running);
+                        if act.edited {
+                            edited = true;
+                        }
+                        if act.send {
+                            send_id = Some(it.id.clone());
+                        }
+                        if act.delete {
+                            delete_idx = Some(i);
+                        }
+                        ui.add_space(5.0);
+                    }
+                });
+            }
+        }
 
         if edited {
             self.auto_dirty_at = Some(Instant::now());
@@ -544,83 +587,66 @@ impl GetLogApp {
 
     // ---------- 过滤器：每条仅占一行，整体用圆角矩形框分隔，关键词按字色 / 填充色展示 ----------
     fn filter_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        let footer_h = footer_height(ui.available_width(), 3);
+        let footer_h = footer_height(ui, &["添加", "导入", "导出"]);
         let list_h = (height - footer_h).max(20.0);
         let mut edited = false;
         let mut delete_idx: Option<usize> = None;
         let mut open_style: Option<usize> = None;
         {
-            egui::ScrollArea::vertical()
-                .id_salt("filter_scroll")
-                .max_height(list_h)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    if self.filter_draft.is_empty() {
-                        ui.add_space(14.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(RichText::new("暂无过滤条件。点下方「添加」新建关键词，或「导入」filter.json。").size(12.0).color(theme::OUTLINE));
-                        });
+            let draft = &mut self.filter_draft;
+            let make_scroll = || {
+                egui::ScrollArea::vertical()
+                    .id_salt("filter_scroll")
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+            };
+            if draft.is_empty() {
+                make_scroll().show(ui, |ui| {
+                    ui.add_space(14.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("暂无过滤条件。点下方「添加」新建关键词，或「导入」filter.json。").size(12.0).color(theme::OUTLINE));
+                    });
+                });
+            } else if draft.len() > VIRTUAL_LIST_THRESHOLD {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                make_scroll().show_rows(ui, FILTER_ROW_H, draft.len(), |ui, range| {
+                    for i in range {
+                        let r = &mut draft[i];
+                        let act = ui
+                            .allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), FILTER_ROW_H),
+                                Layout::top_down(Align::Min),
+                                |ui| filter_row_ui(ui, r),
+                            )
+                            .inner;
+                        if act.edited {
+                            edited = true;
+                        }
+                        if act.open {
+                            open_style = Some(i);
+                        }
+                        if act.delete {
+                            delete_idx = Some(i);
+                        }
                     }
-                    for (i, r) in self.filter_draft.iter_mut().enumerate() {
-                        // 每条关键词单独一个圆角矩形框，便于与其他关键词区分
-                        theme::item_frame()
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    if ui.checkbox(&mut r.enabled, "").changed() {
-                                        edited = true;
-                                    }
-                                    // 行内固定留给勾选框、删除按钮与间距的宽度，避免窄栏时把圆角框撑出边界
-                                    let row_w = ui.available_width();
-                                    let name_w = (row_w * 0.30).clamp(40.0, 78.0);
-                                    if ui
-                                        .add_sized(
-                                            [name_w, 24.0],
-                                            egui::TextEdit::singleline(&mut r.name)
-                                                .hint_text("名称")
-                                                .font(egui::FontId::proportional(12.0))
-                                                .margin(Margin::symmetric(5, 4)),
-                                        )
-                                        .changed()
-                                    {
-                                        edited = true;
-                                    }
-                                    // 关键词色块：直接按设置的字色与填充色展示，点击可编辑
-                                    let kw = if r.keyword.is_empty() { "关键词" } else { &r.keyword };
-                                    let fg = theme::parse_hex_color(&r.color).unwrap_or(theme::TEXT);
-                                    let bg = theme::parse_hex_color(&r.background).unwrap_or(theme::SURFACE_HIGH);
-                                    let galley = ui.painter().layout_no_wrap(kw.to_string(), theme::font_mono(11.5), fg);
-                                    let max_kw_w = (row_w - 18.0 - name_w - 18.0 - 15.0).max(40.0);
-                                    let kw_w = (galley.size().x + 14.0).clamp(40.0, max_kw_w);
-                                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(kw_w, 24.0), Sense::click());
-                                    let p = ui.painter().with_clip_rect(rect);
-                                    p.rect_filled(rect, 6.0, bg);
-                                    p.galley(
-                                        egui::pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0),
-                                        galley,
-                                        fg,
-                                    );
-                                    let resp = resp
-                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                        .on_hover_text("点击编辑关键词、字色、填充色与匹配方式");
-                                    if resp.clicked() || resp.secondary_clicked() {
-                                        open_style = Some(i);
-                                    }
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        if ui
-                                            .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false).min_size(egui::vec2(18.0, 22.0)))
-                                            .on_hover_text("删除")
-                                            .clicked()
-                                        {
-                                            delete_idx = Some(i);
-                                        }
-                                    });
-                                });
-                            });
+                });
+            } else {
+                make_scroll().show(ui, |ui| {
+                    for (i, r) in draft.iter_mut().enumerate() {
+                        let act = filter_row_ui(ui, r);
+                        if act.edited {
+                            edited = true;
+                        }
+                        if act.open {
+                            open_style = Some(i);
+                        }
+                        if act.delete {
+                            delete_idx = Some(i);
+                        }
                         ui.add_space(5.0);
                     }
                 });
+            }
         }
         if let Some(i) = open_style {
             if let Some(r) = self.filter_draft.get(i) {
@@ -735,6 +761,222 @@ impl GetLogApp {
             Err(e) => self.toast(format!("序列化失败：{}", e)),
         }
     }
+}
+
+/// 固定指令单条：普通列表与虚拟化列表共用同一套绘制
+fn preset_row_ui(ui: &mut egui::Ui, p: &mut getlog_core::preset::PresetCommand) -> RowAction {
+    let mut act = RowAction::default();
+    theme::item_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let name_w = (ui.available_width() - 96.0).max(60.0);
+            if ui
+                .add_sized(
+                    [name_w, 24.0],
+                    egui::TextEdit::singleline(&mut p.title)
+                        .font(egui::FontId::proportional(12.5))
+                        .margin(Margin::symmetric(5, 4)),
+                )
+                .changed()
+            {
+                act.edited = true;
+            }
+            let fmt_tag = if p.format == getlog_core::models::SendFormat::Hex { "HEX" } else { "文本" };
+            ui.add(egui::Label::new(RichText::new(fmt_tag).size(10.0).color(theme::MUTED)));
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("发送").size(11.5).strong().color(theme::PRIMARY_DARK))
+                        .fill(theme::PRIMARY_SOFT)
+                        .corner_radius(6)
+                        .min_size(egui::vec2(38.0, 22.0)),
+                )
+                .clicked()
+            {
+                act.send = true;
+            }
+            if ui
+                .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false).min_size(egui::vec2(18.0, 22.0)))
+                .on_hover_text("删除")
+                .clicked()
+            {
+                act.delete = true;
+            }
+        });
+        if ui
+            .add_sized(
+                [ui.available_width(), 24.0],
+                egui::TextEdit::singleline(&mut p.content)
+                    .font(theme::font_mono(12.0))
+                    .margin(Margin::symmetric(5, 4)),
+            )
+            .changed()
+        {
+            act.edited = true;
+        }
+    });
+    act
+}
+
+/// 自动发送单条：普通列表与虚拟化列表共用同一套绘制
+fn auto_row_ui(
+    ui: &mut egui::Ui,
+    it: &mut AutoSendItem,
+    st: Option<(u32, bool)>,
+    running: bool,
+) -> RowAction {
+    let mut act = RowAction::default();
+    theme::item_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut it.enabled, "").changed() {
+                act.edited = true;
+            }
+            let name_w = (ui.available_width() - 74.0).max(60.0);
+            if ui
+                .add_sized(
+                    [name_w, 24.0],
+                    egui::TextEdit::singleline(&mut it.name)
+                        .font(egui::FontId::proportional(12.5))
+                        .margin(Margin::symmetric(5, 4)),
+                )
+                .changed()
+            {
+                act.edited = true;
+            }
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("发送").size(11.5).strong().color(theme::PRIMARY_DARK))
+                        .fill(theme::PRIMARY_SOFT)
+                        .corner_radius(6)
+                        .min_size(egui::vec2(38.0, 22.0)),
+                )
+                .clicked()
+            {
+                act.send = true;
+            }
+            if ui
+                .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false).min_size(egui::vec2(18.0, 22.0)))
+                .on_hover_text("删除")
+                .clicked()
+            {
+                act.delete = true;
+            }
+        });
+        if ui
+            .add_sized(
+                [ui.available_width(), 24.0],
+                egui::TextEdit::singleline(&mut it.content)
+                    .font(theme::font_mono(12.0))
+                    .margin(Margin::symmetric(5, 4)),
+            )
+            .changed()
+        {
+            act.edited = true;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("间隔").size(11.0).color(theme::MUTED));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut it.interval_ms)
+                        .range(10..=600_000)
+                        .speed(10.0)
+                        .suffix(" ms"),
+                )
+                .changed()
+            {
+                act.edited = true;
+            }
+            ui.label(RichText::new("次数").size(11.0).color(theme::MUTED));
+            if ui
+                .add(egui::DragValue::new(&mut it.repeat).range(0..=999_999).speed(1.0))
+                .on_hover_text("0 表示不限次数")
+                .changed()
+            {
+                act.edited = true;
+            }
+            let (txt, color) = match st {
+                Some((sent, done)) => {
+                    if !it.enabled {
+                        ("已停用".to_string(), theme::MUTED)
+                    } else if done {
+                        (format!("已完成 {} 次", sent), theme::MUTED)
+                    } else if running {
+                        (format!("运行中 · 已发 {}", sent), theme::TEAL_TEXT)
+                    } else if sent > 0 {
+                        (format!("已发 {} 次", sent), theme::MUTED)
+                    } else {
+                        ("待机".to_string(), theme::MUTED)
+                    }
+                }
+                None => ("待机".to_string(), theme::MUTED),
+            };
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(txt).size(10.5).color(color).strong());
+            });
+        });
+    });
+    act
+}
+
+/// 过滤器单条：普通列表与虚拟化列表共用同一套绘制
+fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) -> RowAction {
+    let mut act = RowAction::default();
+    // 每条关键词单独一个圆角矩形框，便于与其他关键词区分
+    theme::item_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            if ui.checkbox(&mut r.enabled, "").changed() {
+                act.edited = true;
+            }
+            // 行内固定留给勾选框、删除按钮与间距的宽度，避免窄栏时把圆角框撑出边界
+            let row_w = ui.available_width();
+            let name_w = (row_w * 0.30).clamp(40.0, 78.0);
+            if ui
+                .add_sized(
+                    [name_w, 24.0],
+                    egui::TextEdit::singleline(&mut r.name)
+                        .hint_text("名称")
+                        .font(egui::FontId::proportional(12.0))
+                        .margin(Margin::symmetric(5, 4)),
+                )
+                .changed()
+            {
+                act.edited = true;
+            }
+            // 关键词色块：直接按设置的字色与填充色展示，点击可编辑
+            let kw = if r.keyword.is_empty() { "关键词" } else { &r.keyword };
+            let fg = theme::parse_hex_color(&r.color).unwrap_or(theme::TEXT);
+            let bg = theme::parse_hex_color(&r.background).unwrap_or(theme::SURFACE_HIGH);
+            let galley = ui.painter().layout_no_wrap(kw.to_string(), theme::font_mono(11.5), fg);
+            let max_kw_w = (row_w - 18.0 - name_w - 18.0 - 15.0).max(40.0);
+            let kw_w = (galley.size().x + 14.0).clamp(40.0, max_kw_w);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(kw_w, 24.0), Sense::click());
+            let p = ui.painter().with_clip_rect(rect);
+            p.rect_filled(rect, 6.0, bg);
+            p.galley(
+                egui::pos2(rect.left() + 7.0, rect.center().y - galley.size().y / 2.0),
+                galley,
+                fg,
+            );
+            let resp = resp
+                .on_hover_cursor(CursorIcon::PointingHand)
+                .on_hover_text("点击编辑关键词、字色、填充色与匹配方式");
+            if resp.clicked() || resp.secondary_clicked() {
+                act.open = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(RichText::new("×").size(13.0)).frame(false).min_size(egui::vec2(18.0, 22.0)))
+                    .on_hover_text("删除")
+                    .clicked()
+                {
+                    act.delete = true;
+                }
+            });
+        });
+    });
+    act
 }
 
 /// 让编译器知道 AutoSendItem 在本模块导入（避免未使用警告时可直接移除）

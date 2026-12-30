@@ -40,6 +40,19 @@ impl From<CoreError> for ApiError {
     }
 }
 
+/// 把可能阻塞的引擎调用（串口读写、磁盘保存、历史帧渲染、延时发送）放到阻塞线程池，
+/// 避免占住 tokio 工作线程；同时把 panic/取消统一转换为接口错误。
+async fn blocking<T, F>(f: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> getlog_core::Result<T> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(res) => Ok(res?),
+        Err(e) => Err(ApiError(CoreError::Config(format!("后台任务执行失败: {}", e)))),
+    }
+}
+
 pub async fn health(State(state): State<AppState>) -> Json<Value> {
     Json(json!({
         "ok": true,
@@ -49,27 +62,31 @@ pub async fn health(State(state): State<AppState>) -> Json<Value> {
     }))
 }
 
-pub async fn list_ports(State(state): State<AppState>) -> Json<Vec<PortInfo>> {
-    Json(state.engine.list_ports())
+pub async fn list_ports(State(state): State<AppState>) -> ApiResult<Vec<PortInfo>> {
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || Ok(engine.list_ports())).await?))
 }
 
 pub async fn baud_rates(State(state): State<AppState>) -> Json<Vec<u32>> {
     Json(state.engine.standard_baud_rates())
 }
 
-pub async fn get_config(State(state): State<AppState>) -> Json<AppConfig> {
-    Json(state.engine.config())
+pub async fn get_config(State(state): State<AppState>) -> ApiResult<AppConfig> {
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || Ok(engine.config())).await?))
 }
 
 pub async fn update_config(
     State(state): State<AppState>,
     Json(patch): Json<ConfigPatch>,
 ) -> ApiResult<AppConfig> {
-    Ok(Json(state.engine.update_config(patch)?))
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || engine.update_config(patch)).await?))
 }
 
-pub async fn get_status(State(state): State<AppState>) -> Json<ConnectionStatus> {
-    Json(state.engine.status())
+pub async fn get_status(State(state): State<AppState>) -> ApiResult<ConnectionStatus> {
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || Ok(engine.status())).await?))
 }
 
 pub async fn connect(
@@ -77,22 +94,26 @@ pub async fn connect(
     body: Option<Json<Option<PortSettings>>>,
 ) -> ApiResult<ConnectionStatus> {
     let settings = body.and_then(|Json(s)| s);
-    Ok(Json(state.engine.connect(settings)?))
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || engine.connect(settings)).await?))
 }
 
 pub async fn disconnect(State(state): State<AppState>) -> ApiResult<ConnectionStatus> {
-    Ok(Json(state.engine.disconnect()?))
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || engine.disconnect()).await?))
 }
 
 pub async fn reconnect(State(state): State<AppState>) -> ApiResult<ConnectionStatus> {
-    Ok(Json(state.engine.reconnect()?))
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || engine.reconnect()).await?))
 }
 
 pub async fn send(
     State(state): State<AppState>,
     Json(req): Json<SendRequest>,
 ) -> ApiResult<LogFrame> {
-    Ok(Json(state.engine.send(req)?))
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || engine.send(req)).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,13 +128,28 @@ pub async fn timer_start(
     State(state): State<AppState>,
     Json(body): Json<TimerStartBody>,
 ) -> ApiResult<Value> {
-    state.engine.start_timer(body.interval_ms, body.repeat, body.request)?;
-    Ok(Json(json!({ "ok": true })))
+    let TimerStartBody {
+        interval_ms,
+        repeat,
+        request,
+    } = body;
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.start_timer(interval_ms, repeat, request)?;
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }
 
-pub async fn timer_stop(State(state): State<AppState>) -> Json<Value> {
-    state.engine.stop_timer();
-    Json(json!({ "ok": true }))
+pub async fn timer_stop(State(state): State<AppState>) -> ApiResult<Value> {
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.stop_timer();
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }
 
 /// 前端心跳：桌面窗口模式据此判断界面是否仍在前台存活
@@ -122,16 +158,19 @@ pub async fn heartbeat(State(state): State<AppState>) -> Json<Value> {
     Json(json!({ "ok": true, "idle_exit": state.idle_exit_secs }))
 }
 
-pub async fn auto_send_status(State(state): State<AppState>) -> Json<AutoSendStatus> {
-    Json(state.engine.auto_send_status())
+pub async fn auto_send_status(State(state): State<AppState>) -> ApiResult<AutoSendStatus> {
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || Ok(engine.auto_send_status())).await?))
 }
 
 pub async fn auto_send_start(State(state): State<AppState>) -> ApiResult<AutoSendStatus> {
-    Ok(Json(state.engine.start_auto_send()?))
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || engine.start_auto_send()).await?))
 }
 
-pub async fn auto_send_stop(State(state): State<AppState>) -> Json<AutoSendStatus> {
-    Json(state.engine.stop_auto_send())
+pub async fn auto_send_stop(State(state): State<AppState>) -> ApiResult<AutoSendStatus> {
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || Ok(engine.stop_auto_send())).await?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,18 +184,27 @@ pub async fn auto_send_import(
     State(state): State<AppState>,
     Json(body): Json<AutoSendImportBody>,
 ) -> ApiResult<Value> {
-    let (imported, status) = state.engine.import_auto_send(&body.data)?;
-    Ok(Json(json!({
-        "ok": true,
-        "imported": imported,
-        "status": status,
-    })))
+    let data = body.data;
+    let engine = state.engine.clone();
+    blocking(move || {
+        let (imported, status) = engine.import_auto_send(&data)?;
+        Ok(json!({
+            "ok": true,
+            "imported": imported,
+            "status": status,
+        }))
+    })
+    .await
+    .map(Json)
 }
 
 /// 导出当前自动发送列表为 send_list.json
-pub async fn auto_send_export(State(state): State<AppState>) -> impl IntoResponse {
-    let content = state.engine.export_auto_send();
-    (
+pub async fn auto_send_export(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, ApiError> {
+    let engine = state.engine.clone();
+    let content = blocking(move || Ok(engine.export_auto_send())).await?;
+    Ok((
         [
             (
                 axum::http::header::CONTENT_TYPE,
@@ -168,7 +216,7 @@ pub async fn auto_send_export(State(state): State<AppState>) -> impl IntoRespons
             ),
         ],
         content,
-    )
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,14 +228,21 @@ pub async fn auto_send_set_items(
     State(state): State<AppState>,
     Json(body): Json<AutoSendItemsBody>,
 ) -> ApiResult<AutoSendStatus> {
-    Ok(Json(state.engine.set_auto_send_items(body.items)?))
+    let items = body.items;
+    let engine = state.engine.clone();
+    Ok(Json(
+        blocking(move || engine.set_auto_send_items(items)).await?,
+    ))
 }
 
 pub async fn auto_send_send_item(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<LogFrame> {
-    Ok(Json(state.engine.send_auto_item(&id)?))
+    let engine = state.engine.clone();
+    Ok(Json(
+        blocking(move || engine.send_auto_item(&id)).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -205,8 +260,13 @@ fn default_limit() -> usize {
 pub async fn get_frames(
     State(state): State<AppState>,
     Query(q): Query<FramesQuery>,
-) -> Json<Vec<LogFrame>> {
-    Json(state.engine.frames(q.limit.min(20_000), q.include_filtered))
+) -> ApiResult<Vec<LogFrame>> {
+    let engine = state.engine.clone();
+    let limit = q.limit.min(20_000);
+    let include_filtered = q.include_filtered;
+    Ok(Json(
+        blocking(move || Ok(engine.frames(limit, include_filtered))).await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,10 +280,13 @@ pub struct ExportQuery {
 pub async fn export_frames(
     State(state): State<AppState>,
     Query(q): Query<ExportQuery>,
-) -> impl IntoResponse {
-    let content = state.engine.export_frames(&q.format, q.limit.min(20_000));
-    let ext = if q.format == "hex" { "hex.log" } else { "log" };
-    (
+) -> Result<impl IntoResponse, ApiError> {
+    let engine = state.engine.clone();
+    let format = q.format;
+    let limit = q.limit.min(20_000);
+    let ext = if format == "hex" { "hex.log" } else { "log" };
+    let content = blocking(move || Ok(engine.export_frames(&format, limit))).await?;
+    Ok((
         [
             (
                 axum::http::header::CONTENT_TYPE,
@@ -235,28 +298,44 @@ pub async fn export_frames(
             ),
         ],
         content,
-    )
+    ))
 }
 
-pub async fn clear_frames(State(state): State<AppState>) -> Json<Value> {
-    state.engine.clear_frames();
-    Json(json!({ "ok": true }))
+pub async fn clear_frames(State(state): State<AppState>) -> ApiResult<Value> {
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.clear_frames();
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }
 
-pub async fn clear_counters(State(state): State<AppState>) -> Json<Value> {
-    state.engine.clear_counters();
-    Json(json!({ "ok": true }))
+pub async fn clear_counters(State(state): State<AppState>) -> ApiResult<Value> {
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.clear_counters();
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }
 
-pub async fn list_presets(State(state): State<AppState>) -> Json<Vec<PresetCommand>> {
-    Json(state.engine.config().presets)
+pub async fn list_presets(State(state): State<AppState>) -> ApiResult<Vec<PresetCommand>> {
+    let engine = state.engine.clone();
+    Ok(Json(
+        blocking(move || Ok(engine.config().presets)).await?,
+    ))
 }
 
 pub async fn create_preset(
     State(state): State<AppState>,
     Json(preset): Json<PresetCommand>,
 ) -> ApiResult<PresetCommand> {
-    Ok(Json(state.engine.add_preset(preset)?))
+    let engine = state.engine.clone();
+    Ok(Json(
+        blocking(move || engine.add_preset(preset)).await?,
+    ))
 }
 
 pub async fn update_preset(
@@ -264,29 +343,46 @@ pub async fn update_preset(
     Path(id): Path<String>,
     Json(patch): Json<PresetPatch>,
 ) -> ApiResult<PresetCommand> {
-    Ok(Json(state.engine.update_preset(&id, patch)?))
+    let engine = state.engine.clone();
+    Ok(Json(
+        blocking(move || engine.update_preset(&id, patch)).await?,
+    ))
 }
 
 pub async fn delete_preset(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Value> {
-    state.engine.delete_preset(&id)?;
-    Ok(Json(json!({ "ok": true })))
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.delete_preset(&id)?;
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }
 
 pub async fn send_preset(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<LogFrame> {
-    Ok(Json(state.engine.send_preset(&id)?))
+    let engine = state.engine.clone();
+    Ok(Json(
+        blocking(move || engine.send_preset(&id)).await?,
+    ))
 }
 
 /// 导出当前高亮规则为 filter.json（与外部串口日志工具的过滤文件格式互通）
-pub async fn export_highlights(State(state): State<AppState>) -> impl IntoResponse {
-    let rules = state.engine.config().highlights;
-    let content = getlog_core::rulefile::render_filter_file(&rules);
-    (
+pub async fn export_highlights(
+    State(state): State<AppState>,
+) -> Result<impl IntoResponse, ApiError> {
+    let engine = state.engine.clone();
+    let content = blocking(move || {
+        let rules = engine.config().highlights;
+        Ok(getlog_core::rulefile::render_filter_file(&rules))
+    })
+    .await?;
+    Ok((
         [
             (
                 axum::http::header::CONTENT_TYPE,
@@ -298,7 +394,7 @@ pub async fn export_highlights(State(state): State<AppState>) -> impl IntoRespon
             ),
         ],
         content,
-    )
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,32 +408,44 @@ pub async fn import_highlights(
     State(state): State<AppState>,
     Json(body): Json<ImportHighlightsBody>,
 ) -> ApiResult<Value> {
-    let rules = getlog_core::rulefile::parse_filter_file(&body.data)?;
-    let count = rules.len();
-    let cfg = state.engine.update_config(ConfigPatch {
-        highlights: Some(rules),
-        ..Default::default()
-    })?;
-    Ok(Json(json!({
-        "ok": true,
-        "imported": count,
-        "highlights": cfg.highlights,
-    })))
+    let data = body.data.clone();
+    let engine = state.engine.clone();
+    blocking(move || {
+        let rules = getlog_core::rulefile::parse_filter_file(&data)?;
+        let count = rules.len();
+        let cfg = engine.update_config(ConfigPatch {
+            highlights: Some(rules),
+            ..Default::default()
+        })?;
+        Ok(json!({
+            "ok": true,
+            "imported": count,
+            "highlights": cfg.highlights,
+        }))
+    })
+    .await
+    .map(Json)
 }
 
-pub async fn get_log(State(state): State<AppState>) -> Json<LogStatus> {
-    Json(state.engine.log_status())
+pub async fn get_log(State(state): State<AppState>) -> ApiResult<LogStatus> {
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || Ok(engine.log_status())).await?))
 }
 
 pub async fn update_log(
     State(state): State<AppState>,
     Json(cfg): Json<LogConfig>,
 ) -> ApiResult<LogStatus> {
-    state.engine.update_config(ConfigPatch {
-        log: Some(cfg),
-        ..Default::default()
-    })?;
-    Ok(Json(state.engine.log_status()))
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.update_config(ConfigPatch {
+            log: Some(cfg),
+            ..Default::default()
+        })?;
+        Ok(engine.log_status())
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Debug, Deserialize)]
@@ -350,30 +458,46 @@ pub async fn log_start(
     body: Option<Json<LogStartBody>>,
 ) -> ApiResult<LogStatus> {
     let dir = body.and_then(|Json(b)| b.dir);
-    Ok(Json(state.engine.start_logging(dir)?))
+    let engine = state.engine.clone();
+    Ok(Json(
+        blocking(move || engine.start_logging(dir)).await?,
+    ))
 }
 
-pub async fn log_stop(State(state): State<AppState>) -> Json<LogStatus> {
-    Json(state.engine.stop_logging())
+pub async fn log_stop(State(state): State<AppState>) -> ApiResult<LogStatus> {
+    let engine = state.engine.clone();
+    Ok(Json(blocking(move || Ok(engine.stop_logging())).await?))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct LevelBody {
     pub level: bool,
-}pub async fn set_dtr(
+}
+
+pub async fn set_dtr(
     State(state): State<AppState>,
     Json(body): Json<LevelBody>,
 ) -> ApiResult<Value> {
-    state.engine.set_dtr(body.level)?;
-    Ok(Json(json!({ "ok": true })))
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.set_dtr(body.level)?;
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }
 
 pub async fn set_rts(
     State(state): State<AppState>,
     Json(body): Json<LevelBody>,
 ) -> ApiResult<Value> {
-    state.engine.set_rts(body.level)?;
-    Ok(Json(json!({ "ok": true })))
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.set_rts(body.level)?;
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }
 
 #[derive(Debug, Deserialize)]
@@ -390,6 +514,11 @@ pub async fn send_break(
     State(state): State<AppState>,
     Json(body): Json<BreakBody>,
 ) -> ApiResult<Value> {
-    state.engine.send_break(body.duration_ms)?;
-    Ok(Json(json!({ "ok": true })))
+    let engine = state.engine.clone();
+    blocking(move || {
+        engine.send_break(body.duration_ms)?;
+        Ok(json!({ "ok": true }))
+    })
+    .await
+    .map(Json)
 }

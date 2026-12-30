@@ -1,6 +1,7 @@
 //! 设置、添加自动发送、添加快捷指令、自定义波特率与提示条
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::Instant;
 
 use egui::{Align, Align2, Color32, CursorIcon, Layout, Margin, RichText, Sense, Stroke};
@@ -9,7 +10,7 @@ use getlog_core::config::{ConfigPatch, DisplayConfig, FilterConfig, HighlightRul
 use getlog_core::models::{FilterMode, LogSplitMode, SendFormat, TextEncoding, TimestampFormat};
 use getlog_core::preset::PresetCommand;
 
-use super::{ColorTarget, CustomColor, FilterEdit, GetLogApp};
+use super::{BgMsg, ColorTarget, CustomColor, FilterEdit, GetLogApp};
 use crate::theme;
 
 impl GetLogApp {
@@ -1041,19 +1042,35 @@ impl GetLogApp {
                 self.show_rename = true;
                 return;
             }
-            match self.engine.save_recorded_file(
-                &self.rename_from,
-                &self.rename_draft.name,
-                &dir,
-            ) {
-                Ok(path) => {
-                    self.show_rename = false;
-                    self.toast(format!("录制已保存：{}", path.display()));
-                }
-                Err(e) => {
-                    self.toast(format!("保存录制失败：{}", e));
-                    self.show_rename = true;
-                }
+            // 录制文件可能跨盘复制大文件，放到后台线程保存，避免卡住界面
+            let from = self.rename_from.clone();
+            let name = self.rename_draft.name.clone();
+            let dir_text = self.rename_draft.dir.trim().to_string();
+            let engine = self.engine.clone();
+            let tx = self.bg_tx.clone();
+            let repaint = self.repaint_handle();
+            self.show_rename = false;
+            self.toast("正在保存录制文件…");
+            let spawned = thread::Builder::new()
+                .name("getlog-record-save".into())
+                .spawn(move || {
+                    let msg = match engine.save_recorded_file(&from, &name, Path::new(&dir_text)) {
+                        Ok(path) => BgMsg::Toast(format!("录制已保存：{}", path.display())),
+                        Err(e) => BgMsg::RecordSaveFailed {
+                            from,
+                            name,
+                            dir: dir_text,
+                            error: e.to_string(),
+                        },
+                    };
+                    let _ = tx.send(msg);
+                    if let Some(c) = repaint {
+                        c.request_repaint();
+                    }
+                });
+            if let Err(e) = spawned {
+                self.show_rename = true;
+                self.toast(format!("启动保存线程失败：{}", e));
             }
         }
     }

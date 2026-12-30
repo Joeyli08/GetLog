@@ -3,11 +3,14 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Duration as ChronoDuration, Local};
 
 use crate::config::{portable_log_dir, LogConfig};
 use crate::error::{CoreError, Result};
 use crate::models::{LogFormat, LogFrame, LogSplitMode, LogStatus};
+
+/// 日志文件写缓冲大小：与批量刷新阈值配合减少系统调用
+const WRITE_BUF: usize = 64 * 1024;
 
 /// 独立的日志文件写入器：始终记录全量原始数据，不受界面过滤影响
 pub struct LogWriter {
@@ -23,9 +26,12 @@ pub struct LogWriter {
     bytes_written: u64,
     frames_written: u64,
     /// 当前分包的起始时间，用于按时间分包
-    split_start: DateTime<Local>,
+    /// 下一次按时间分包的到期时刻（仅按时间分包时使用，避免每帧做日期差计算）
+    next_split_at: Option<DateTime<Local>>,
     /// 复用的行输出缓冲，避免每帧重新分配
     out: Vec<u8>,
+    /// 复用的时间戳前缀缓冲
+    prefix_buf: String,
     /// 自上次 flush 以来写入的字节数
     unflushed_bytes: usize,
     last_flush: Instant,
@@ -55,12 +61,13 @@ impl LogWriter {
         let (filter_file, filter_path) = if config.save_filtered {
             let fp = unique_new_path(&filter_path_for(&path))?;
             let ff = OpenOptions::new().create(true).append(true).open(&fp)?;
-            (Some(BufWriter::new(ff)), Some(fp))
+            (Some(BufWriter::with_capacity(WRITE_BUF, ff)), Some(fp))
         } else {
             (None, None)
         };
+        let next_split_at = next_time_split(&config, now);
         Ok(Self {
-            file: BufWriter::new(file),
+            file: BufWriter::with_capacity(WRITE_BUF, file),
             path,
             base_path,
             filter_file,
@@ -69,8 +76,9 @@ impl LogWriter {
             config: config.clone(),
             bytes_written: 0,
             frames_written: 0,
-            split_start: now,
+            next_split_at,
             out: Vec::with_capacity(1024),
+            prefix_buf: String::with_capacity(32),
             unflushed_bytes: 0,
             last_flush: Instant::now(),
         })
@@ -90,7 +98,7 @@ impl LogWriter {
     ) -> Result<()> {
         self.out.clear();
         match self.config.format {
-            LogFormat::Raw => self.out.extend_from_slice(&frame.raw),
+            LogFormat::Raw => self.out.extend_from_slice(frame.raw.as_slice()),
             LogFormat::Text | LogFormat::Hex => {
                 let content = match self.config.format {
                     LogFormat::Text => frame.text.as_str(),
@@ -101,11 +109,18 @@ impl LogWriter {
                     return Ok(());
                 }
                 let prefix = if self.config.timestamp_each_line {
-                    Some(format!("[{}] ", now.format("%Y-%m-%d %H:%M:%S%.3f")))
+                    use std::fmt::Write as _;
+                    self.prefix_buf.clear();
+                    let _ = write!(
+                        self.prefix_buf,
+                        "[{}] ",
+                        now.format("%Y-%m-%d %H:%M:%S%.3f")
+                    );
+                    Some(self.prefix_buf.as_str())
                 } else {
                     None
                 };
-                append_log_lines(&mut self.out, content, prefix.as_deref());
+                append_log_lines(&mut self.out, content, prefix);
             }
         }
         if !self.out.is_empty() {
@@ -144,10 +159,7 @@ impl LogWriter {
                 let limit = self.config.max_file_size_mb.saturating_mul(1024 * 1024);
                 limit > 0 && self.bytes_written >= limit
             }
-            LogSplitMode::Time => {
-                let minutes = self.config.split_interval_minutes.max(1) as i64;
-                now.signed_duration_since(self.split_start).num_minutes() >= minutes
-            }
+            LogSplitMode::Time => self.next_split_at.is_some_and(|at| now >= at),
         }
     }
 
@@ -201,19 +213,28 @@ impl LogWriter {
         self.flush()?;
         let next = next_rotation_path(&self.base_path)?;
         let file = OpenOptions::new().create(true).append(true).open(&next)?;
-        self.file = BufWriter::new(file);
+        self.file = BufWriter::with_capacity(WRITE_BUF, file);
         self.path = next;
         // 过滤文件跟随主日志同步分包：`<新日志文件名>(filter).log`
         if let Some(mut ff) = self.filter_file.take() {
             let _ = ff.flush();
             let fp = unique_new_path(&filter_path_for(&self.path))?;
             let f = OpenOptions::new().create(true).append(true).open(&fp)?;
-            self.filter_file = Some(BufWriter::new(f));
+            self.filter_file = Some(BufWriter::with_capacity(WRITE_BUF, f));
             self.filter_path = Some(fp);
         }
         self.bytes_written = 0;
-        self.split_start = now;
+        self.next_split_at = next_time_split(&self.config, now);
         Ok(())
+    }
+}
+
+fn next_time_split(config: &LogConfig, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    if config.split_enabled && config.split_mode == LogSplitMode::Time {
+        let minutes = config.split_interval_minutes.max(1).min(i64::MAX as u64) as i64;
+        Some(now + ChronoDuration::minutes(minutes))
+    } else {
+        None
     }
 }
 
@@ -387,7 +408,7 @@ mod tests {
             timestamp: Local::now(),
             delta_ms: 0.0,
             timestamp_text: String::new(),
-            raw: raw.to_vec(),
+            raw: std::sync::Arc::new(raw.to_vec()),
             text: String::from_utf8_lossy(raw).into_owned(),
             hex: String::new(),
             filtered_out: false,
@@ -533,6 +554,37 @@ mod tests {
         assert!(main_text.contains("ERROR x") && main_text.contains("info y"));
         assert!(filter_text.contains("ERROR x"));
         assert!(!filter_text.contains("info y"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn time_split_short_circuits_until_deadline() {
+        let dir = std::env::temp_dir().join(format!("getlog_split_time_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = LogConfig {
+            dir: dir.clone(),
+            filename_pattern: "COM7_time.log".into(),
+            timestamp_each_line: false,
+            split_enabled: true,
+            split_mode: LogSplitMode::Time,
+            split_interval_minutes: 1,
+            ..Default::default()
+        };
+        let mut writer = LogWriter::open(&cfg, "COM7").expect("open");
+        let base = writer.path().to_path_buf();
+        let t0 = Local::now();
+        assert!(!writer.should_split(t0 + ChronoDuration::seconds(30)));
+        writer
+            .write_frame(&test_frame(b"before\n"), t0 + ChronoDuration::seconds(30))
+            .expect("write before");
+        assert_eq!(writer.path(), base.as_path());
+        assert!(writer.should_split(t0 + ChronoDuration::seconds(61)));
+        writer
+            .write_frame(&test_frame(b"after\n"), t0 + ChronoDuration::seconds(61))
+            .expect("write after");
+        assert_ne!(writer.path(), base.as_path());
+        assert!(dir.join("COM7_time(1).log").exists());
+        drop(writer);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -22,8 +22,6 @@ pub struct DisplayConfig {
     pub frame_gap_ms: u64,
     /// 显示 TX 回显
     pub show_echo: bool,
-    /// 文本/HEX 双栏视图（设计稿「双栏」）
-    pub dual_column: bool,
     /// 自动滚动
     pub auto_scroll: bool,
     /// 过滤规则是否也作用于 TX
@@ -43,7 +41,6 @@ impl Default for DisplayConfig {
             hex_bytes_per_line: 16,
             frame_gap_ms: 60,
             show_echo: true,
-            dual_column: false,
             auto_scroll: true,
             filter_tx: false,
             max_history_frames: 20_000,
@@ -122,7 +119,6 @@ pub struct LogConfig {
     /// 是否同时把日志分析（命中高亮规则）的内容写入 `<日志文件名>(filter).log`
     #[serde(default)]
     pub save_filtered: bool,
-    pub append: bool,
     /// 按大小分包时的单文件上限（MiB），默认 50 MiB
     pub max_file_size_mb: u64,
     /// 是否开启文件分包（默认开启）
@@ -156,7 +152,6 @@ impl Default for LogConfig {
             // 默认同时记录发送内容
             include_tx: true,
             save_filtered: false,
-            append: true,
             max_file_size_mb: 50,
             split_enabled: true,
             split_mode: LogSplitMode::Size,
@@ -187,7 +182,7 @@ impl Default for SendConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
     pub port: PortSettings,
@@ -406,7 +401,18 @@ impl AppConfig {
                         }
                         cfg
                     }
-                    Err(_) => Self::default_with_dirs(),
+                    Err(e) => {
+                        // 配置文件损坏时先备份原文件，避免默认配置直接覆盖导致用户设置彻底丢失
+                        let backup = path.with_extension("json.bak");
+                        let backed_up = std::fs::copy(path, &backup).is_ok();
+                        tracing::warn!(
+                            path = %path.display(),
+                            backup = backed_up.then(|| backup.display().to_string()),
+                            error = %e,
+                            "配置文件解析失败，已备份并回退默认配置"
+                        );
+                        Self::default_with_dirs()
+                    }
                 }
             }
             Err(_) => Self::default_with_dirs(),
@@ -466,6 +472,23 @@ mod tests {
         let loaded = AppConfig::load_or_default(&path);
         assert!(loaded.log.include_tx, "旧配置升级后默认记录 TX");
         assert!(!loaded.log.save_filtered, "默认不额外保存过滤文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_config_is_backed_up_before_fallback() {
+        let dir = unique_dir("corrupt");
+        let path = dir.join("config.json");
+        std::fs::write(&path, "{ this is not valid json").unwrap();
+
+        let loaded = AppConfig::load_or_default(&path);
+        assert_eq!(loaded.display.max_history_frames, 20_000);
+        let backup = path.with_extension("json.bak");
+        assert!(backup.exists(), "损坏配置应另存为 .bak");
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "{ this is not valid json"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

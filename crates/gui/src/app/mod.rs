@@ -7,7 +7,9 @@ mod session;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use chrono::Local;
@@ -88,26 +90,64 @@ pub struct ImportDialog {
     pub focus_text: bool,
 }
 
-/// 标题栏统计数字缓存：状态未变化时不再每帧重复格式化字符串
+/// 标题栏统计数字缓存：状态未变化时复用已布局的文本，不再每帧重复排版
+pub struct CachedStatCard {
+    pub label: Option<Arc<egui::Galley>>,
+    pub value: Arc<egui::Galley>,
+    pub unit: Option<Arc<egui::Galley>>,
+    pub color: Color32,
+}
+
+impl CachedStatCard {
+    pub fn width(&self) -> f32 {
+        let gap_lv = if self.label.is_some() { 5.0 } else { 0.0 };
+        let gap_vu = if self.unit.is_some() { 2.0 } else { 0.0 };
+        self.label.as_ref().map_or(0.0, |g| g.size().x)
+            + gap_lv
+            + self.value.size().x
+            + gap_vu
+            + self.unit.as_ref().map_or(0.0, |g| g.size().x)
+    }
+}
+
 #[derive(Default)]
 pub struct StatsCache {
     key: Option<(u64, u64, u64, u64)>,
-    pub rate_txt: String,
-    pub rate_unit: &'static str,
-    pub time_txt: String,
-    pub rx_txt: String,
-    pub rx_unit: &'static str,
-    pub tx_txt: String,
-    pub tx_unit: &'static str,
+    cards: Option<[CachedStatCard; 4]>,
 }
 
-/// 连接状态药丸文案缓存：连接状态未变化时复用标题与悬停提示
+/// 连接状态药丸文案与布局缓存：连接状态未变化时复用标题文本布局
 pub struct PillCache {
     connected: bool,
     port: Option<String>,
     settings: Option<getlog_core::models::PortSettings>,
-    title: String,
+    title_galley: Arc<egui::Galley>,
+    title_w: f32,
     hover: String,
+}
+
+/// 右栏三个折叠区块标题栏的文本布局缓存
+#[derive(Default)]
+pub struct AccHeaderCache {
+    title: Option<(String, Arc<egui::Galley>)>,
+    badge: Option<(usize, Arc<egui::Galley>, f32)>,
+    sub: Option<(String, Arc<egui::Galley>)>,
+}
+
+/// 后台线程回传给界面线程的消息
+enum BgMsg {
+    Toast(String),
+    ReloadDone {
+        gen: u64,
+        frames: Vec<LogFrame>,
+        last_id: u64,
+    },
+    RecordSaveFailed {
+        from: PathBuf,
+        name: String,
+        dir: String,
+        error: String,
+    },
 }
 
 pub struct GetLogApp {
@@ -126,6 +166,16 @@ pub struct GetLogApp {
     pub auto_status: AutoSendStatus,
     stats_cache: StatsCache,
     pill_cache: Option<PillCache>,
+    acc_cache: [AccHeaderCache; 3],
+    /// 后台任务消息通道（导出 / 历史帧重渲染 / 录制保存 / 固定指令发送结果）
+    bg_tx: Sender<BgMsg>,
+    bg_rx: Receiver<BgMsg>,
+    /// 界面上下文句柄，后台任务完成后用于唤醒重绘
+    repaint: Option<egui::Context>,
+    /// 历史帧后台重渲染：代数用于丢弃过期结果
+    reload_gen: u64,
+    reloading: bool,
+    reload_buffer: VecDeque<Arc<LogFrame>>,
 
     // 界面状态
     pub left_collapsed: bool,
@@ -423,6 +473,7 @@ impl GetLogApp {
         let preset_draft = config.presets.iter().map(escaped_preset).collect();
         let rx = engine.subscribe();
         let baud_text = config.port.baud_rate.to_string();
+        let (bg_tx, bg_rx) = mpsc::channel();
 
         let app = Self {
             engine: engine.clone(),
@@ -438,6 +489,13 @@ impl GetLogApp {
             auto_status,
             stats_cache: StatsCache::default(),
             pill_cache: None,
+            acc_cache: Default::default(),
+            bg_tx,
+            bg_rx,
+            repaint: Some(cc.egui_ctx.clone()),
+            reload_gen: 0,
+            reloading: false,
+            reload_buffer: VecDeque::new(),
             left_collapsed: false,
             right_collapsed: false,
             left_width: LEFT_DEFAULT_WIDTH,
@@ -499,55 +557,17 @@ impl GetLogApp {
     /// 窗口尺寸变化后收敛左右栏宽度；窗口过窄时优先收起右栏、再收起左栏，
     /// 保证中栏始终至少有「当前会话」标题所需的宽度，可以一路拖窄到只显示标题。
     fn clamp_panel_widths(&mut self, screen_w: f32) {
-        let center_min = MIN_CENTER_WIDTH;
-        let mut show_left = !self.left_collapsed;
-        let mut show_right = !self.right_collapsed;
-
-        // 先按最小宽度判断能否同时容纳左右栏与中栏
-        if show_left && show_right && screen_w < LEFT_MIN_WIDTH + RIGHT_MIN_WIDTH + center_min {
-            show_right = false;
-        }
-        if show_left && screen_w < LEFT_MIN_WIDTH + center_min {
-            show_left = false;
-        }
-        if show_right && screen_w < RIGHT_MIN_WIDTH + center_min {
-            show_right = false;
-        }
+        let (show_left, show_right, l, r) = clamp_layout(
+            screen_w,
+            self.left_collapsed,
+            self.right_collapsed,
+            self.left_width,
+            self.right_width,
+        );
         self.show_left_panel = show_left;
         self.show_right_panel = show_right;
-
-        match (show_left, show_right) {
-            (true, true) => {
-                let max_total = (screen_w - center_min).max(LEFT_MIN_WIDTH + RIGHT_MIN_WIDTH);
-                let mut l = self.left_width.clamp(LEFT_MIN_WIDTH, max_total);
-                let mut r = self.right_width.clamp(RIGHT_MIN_WIDTH, max_total);
-                if l + r > max_total {
-                    // 先压缩右栏到最小宽度，仍不够再压缩左栏
-                    let excess = l + r - max_total;
-                    let cut_r = excess.min(r - RIGHT_MIN_WIDTH);
-                    r -= cut_r;
-                    let rest = excess - cut_r;
-                    l = (l - rest).max(LEFT_MIN_WIDTH);
-                    if l + r > max_total {
-                        r = (max_total - l).max(RIGHT_MIN_WIDTH);
-                    }
-                    if l + r > max_total {
-                        l = (max_total - r).max(LEFT_MIN_WIDTH);
-                    }
-                }
-                self.left_width = l;
-                self.right_width = r;
-            }
-            (true, false) => {
-                let max_w = (screen_w - center_min).max(LEFT_MIN_WIDTH);
-                self.left_width = self.left_width.clamp(LEFT_MIN_WIDTH, max_w);
-            }
-            (false, true) => {
-                let max_w = (screen_w - center_min).max(RIGHT_MIN_WIDTH);
-                self.right_width = self.right_width.clamp(RIGHT_MIN_WIDTH, max_w);
-            }
-            (false, false) => {}
-        }
+        self.left_width = l;
+        self.right_width = r;
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -568,6 +588,9 @@ impl GetLogApp {
     }
 
     pub fn set_config(&mut self, cfg: AppConfig) {
+        if self.config == cfg {
+            return;
+        }
         let reload = render_relevant_changed(&self.config, &cfg);
         self.settings = SettingsDraft::from_config(&cfg);
         self.config = cfg;
@@ -590,19 +613,73 @@ impl GetLogApp {
         }
     }
 
+    fn repaint_handle(&self) -> Option<egui::Context> {
+        self.repaint.clone()
+    }
+
+    /// 在后台线程重新渲染历史帧，避免切换编码/过滤/高亮时阻塞界面线程
     pub fn reload_frames(&mut self) {
-        self.frames = self
-            .engine
-            .frames(MAX_FRAMES, false)
-            .into_iter()
-            .map(Arc::new)
-            .collect();
-        self.ana_frames = self.frames.iter().filter(|f| is_ana(f)).cloned().collect();
+        self.reload_gen = self.reload_gen.wrapping_add(1);
+        let gen = self.reload_gen;
+        self.reloading = true;
+        self.reload_buffer.clear();
+        let engine = self.engine.clone();
+        let tx = self.bg_tx.clone();
+        let repaint = self.repaint_handle();
+        let spawned = thread::Builder::new()
+            .name("getlog-render".into())
+            .spawn(move || {
+                let frames = engine.frames_for_display(MAX_FRAMES, false);
+                let last_id = frames.iter().map(|f| f.id).max().unwrap_or(0);
+                let _ = tx.send(BgMsg::ReloadDone {
+                    gen,
+                    frames,
+                    last_id,
+                });
+                if let Some(c) = repaint {
+                    c.request_repaint();
+                }
+            });
+        if let Err(e) = spawned {
+            self.reloading = false;
+            self.toast(format!("启动重渲染线程失败：{}", e));
+        }
+    }
+
+    fn finish_reload(&mut self, frames: Vec<LogFrame>, last_id: u64) {
+        let mut out: VecDeque<Arc<LogFrame>> = frames.into_iter().map(Arc::new).collect();
+        let mut ana: VecDeque<Arc<LogFrame>> = out.iter().filter(|f| is_ana(f)).cloned().collect();
+        let buffered = std::mem::take(&mut self.reload_buffer);
+        for f in buffered {
+            if f.id != 0 && f.id <= last_id {
+                continue;
+            }
+            if is_ana(&f) {
+                while ana.len() >= MAX_FRAMES {
+                    ana.pop_front();
+                }
+                ana.push_back(f.clone());
+            }
+            while out.len() >= MAX_FRAMES {
+                out.pop_front();
+            }
+            out.push_back(f);
+        }
+        self.frames = out;
+        self.ana_frames = ana;
+        self.reloading = false;
         self.scroll_bottom_pending = true;
     }
 
-    fn append_frame(&mut self, f: LogFrame) {
-        let f = Arc::new(f);
+    fn append_frame(&mut self, f: Arc<LogFrame>) {
+        if self.reloading {
+            // 重渲染期间到达的新帧先暂存，完成后按帧 id 去重合并，避免丢失
+            while self.reload_buffer.len() >= MAX_FRAMES {
+                self.reload_buffer.pop_front();
+            }
+            self.reload_buffer.push_back(f);
+            return;
+        }
         while self.frames.len() >= MAX_FRAMES {
             self.frames.pop_front();
         }
@@ -615,25 +692,58 @@ impl GetLogApp {
         self.frames.push_back(f);
     }
 
+    fn poll_bg(&mut self) {
+        while let Ok(msg) = self.bg_rx.try_recv() {
+            match msg {
+                BgMsg::Toast(message) => self.toast(message),
+                BgMsg::ReloadDone {
+                    gen,
+                    frames,
+                    last_id,
+                } => {
+                    if gen == self.reload_gen {
+                        self.finish_reload(frames, last_id);
+                    }
+                }
+                BgMsg::RecordSaveFailed {
+                    from,
+                    name,
+                    dir,
+                    error,
+                } => {
+                    self.rename_from = from;
+                    self.rename_draft = RenameDraft { name, dir };
+                    self.show_rename = true;
+                    self.toast(format!("保存录制失败：{}", error));
+                }
+            }
+        }
+    }
+
     fn process_events(&mut self) {
         loop {
             match self.rx.try_recv() {
                 Ok(ev) => match ev {
                     EngineEvent::Frame { frame } => self.append_frame(frame),
-                    EngineEvent::System { message, timestamp, .. } => {
+                    EngineEvent::System {
+                        id,
+                        message,
+                        timestamp,
+                        ..
+                    } => {
                         let text = self.config.display.timestamp_format.format(&timestamp, 0.0);
-                        self.append_frame(LogFrame {
-                            id: 0,
+                        self.append_frame(Arc::new(LogFrame {
+                            id,
                             direction: Direction::System,
                             timestamp,
                             delta_ms: 0.0,
                             timestamp_text: text,
-                            raw: Vec::new(),
+                            raw: Arc::new(Vec::new()),
                             text: message,
                             hex: String::new(),
                             filtered_out: false,
                             highlights: Vec::new(),
-                        });
+                        }));
                     }
                     EngineEvent::PortsChanged { ports } => self.ports = ports,
                     EngineEvent::ConnectionChanged { status } => self.status = status,
@@ -977,11 +1087,23 @@ impl GetLogApp {
             } else {
                 "点击连接串口（或按左侧「打开串口」）".to_string()
             };
+            let text_color = if connected {
+                theme::PRIMARY_DARK
+            } else {
+                theme::MUTED
+            };
+            let galley = ui.painter().layout_no_wrap(
+                title,
+                egui::FontId::proportional(11.5),
+                text_color,
+            );
+            let title_w = galley.size().x;
             self.pill_cache = Some(PillCache {
                 connected,
                 port: self.status.port.clone(),
                 settings: self.status.settings.clone(),
-                title,
+                title_galley: galley,
+                title_w,
                 hover,
             });
         }
@@ -989,15 +1111,10 @@ impl GetLogApp {
             let cache = self.pill_cache.as_ref().unwrap();
             let pill_bg = if connected { theme::PRIMARY_SOFT } else { theme::SURFACE_HIGH };
             let text_color = if connected { theme::PRIMARY_DARK } else { theme::MUTED };
-            let galley = ui.painter().layout_no_wrap(
-                cache.title.clone(),
-                egui::FontId::proportional(11.5),
-                text_color,
-            );
             let dot_w = 8.0;
             let gap = 5.0;
             let pad = 9.0;
-            let pill_w = pad + dot_w + gap + galley.size().x + pad;
+            let pill_w = pad + dot_w + gap + cache.title_w + pad;
             let (cell, _) = ui.allocate_exact_size(
                 egui::vec2(pill_w, HEADER_ROW_H),
                 egui::Sense::hover(),
@@ -1021,14 +1138,18 @@ impl GetLogApp {
                 if connected { theme::PRIMARY } else { theme::OUTLINE },
             );
             painter.galley(
-                egui::pos2(rect.left() + pad + dot_w + gap, cy - galley.size().y / 2.0),
-                galley,
+                egui::pos2(rect.left() + pad + dot_w + gap, cy - cache.title_galley.size().y / 2.0),
+                cache.title_galley.clone(),
                 text_color,
             );
             let pill_id = ui.make_persistent_id("conn_pill");
-            ui.interact(cell, pill_id, egui::Sense::click())
-                .on_hover_text(cache.hover.clone())
-                .clicked()
+            let resp = ui.interact(cell, pill_id, egui::Sense::click());
+            let resp = if resp.hovered() {
+                resp.on_hover_text(cache.hover.as_str())
+            } else {
+                resp
+            };
+            resp.clicked()
         };
         if clicked {
             self.connect_or_disconnect();
@@ -1233,13 +1354,85 @@ impl GetLogApp {
             .add_filter("日志文件", &["log", "txt"])
             .save_file()
         {
-            let text = self.engine.export_frames("text", 20000);
-            match std::fs::write(&path, text) {
-                Ok(_) => self.toast(format!("已导出：{}", path.display())),
-                Err(e) => self.toast(format!("导出失败：{}", e)),
+            // 历史帧渲染与文件写入放到后台线程，避免导出大量帧时卡住界面
+            self.toast("正在后台导出…");
+            let engine = self.engine.clone();
+            let tx = self.bg_tx.clone();
+            let repaint = self.repaint_handle();
+            let spawned = thread::Builder::new()
+                .name("getlog-export".into())
+                .spawn(move || {
+                    let text = engine.export_frames("text", 20000);
+                    let msg = match std::fs::write(&path, text) {
+                        Ok(_) => format!("已导出：{}", path.display()),
+                        Err(e) => format!("导出失败：{}", e),
+                    };
+                    let _ = tx.send(BgMsg::Toast(msg));
+                    if let Some(c) = repaint {
+                        c.request_repaint();
+                    }
+                });
+            if let Err(e) = spawned {
+                self.toast(format!("启动导出线程失败：{}", e));
             }
         }
     }
+}
+
+/// 根据窗口宽度计算左右栏是否显示以及收敛后的宽度：
+/// 窗口过窄时优先收起右栏、再收起左栏，保证中栏至少保留「当前会话」标题。
+fn clamp_layout(
+    screen_w: f32,
+    left_collapsed: bool,
+    right_collapsed: bool,
+    left_width: f32,
+    right_width: f32,
+) -> (bool, bool, f32, f32) {
+    let center_min = MIN_CENTER_WIDTH;
+    let mut show_left = !left_collapsed;
+    let mut show_right = !right_collapsed;
+
+    if show_left && show_right && screen_w < LEFT_MIN_WIDTH + RIGHT_MIN_WIDTH + center_min {
+        show_right = false;
+    }
+    if show_left && screen_w < LEFT_MIN_WIDTH + center_min {
+        show_left = false;
+    }
+    if show_right && screen_w < RIGHT_MIN_WIDTH + center_min {
+        show_right = false;
+    }
+    let mut l = left_width;
+    let mut r = right_width;
+    match (show_left, show_right) {
+        (true, true) => {
+            let max_total = (screen_w - center_min).max(LEFT_MIN_WIDTH + RIGHT_MIN_WIDTH);
+            l = l.clamp(LEFT_MIN_WIDTH, max_total);
+            r = r.clamp(RIGHT_MIN_WIDTH, max_total);
+            if l + r > max_total {
+                let excess = l + r - max_total;
+                let cut_r = excess.min(r - RIGHT_MIN_WIDTH);
+                r -= cut_r;
+                let rest = excess - cut_r;
+                l = (l - rest).max(LEFT_MIN_WIDTH);
+                if l + r > max_total {
+                    r = (max_total - l).max(RIGHT_MIN_WIDTH);
+                }
+                if l + r > max_total {
+                    l = (max_total - r).max(LEFT_MIN_WIDTH);
+                }
+            }
+        }
+        (true, false) => {
+            let max_w = (screen_w - center_min).max(LEFT_MIN_WIDTH);
+            l = l.clamp(LEFT_MIN_WIDTH, max_w);
+        }
+        (false, true) => {
+            let max_w = (screen_w - center_min).max(RIGHT_MIN_WIDTH);
+            r = r.clamp(RIGHT_MIN_WIDTH, max_w);
+        }
+        (false, false) => {}
+    }
+    (show_left, show_right, l, r)
 }
 
 #[derive(Clone, Copy)]
@@ -1281,33 +1474,11 @@ pub fn format_bytes(n: u64) -> (String, &'static str) {
     (text, UNITS[idx])
 }
 
-pub fn stat_card(
-    ui: &mut egui::Ui,
-    label: Option<&str>,
-    value: &str,
-    unit: Option<&str>,
-    value_color: Color32,
-) {
-    let painter = ui.painter();
-    let label_g = label.map(|l| {
-        painter.layout_no_wrap(l.to_owned(), egui::FontId::proportional(10.5), theme::MUTED)
-    });
-    let value_g = painter.layout_no_wrap(
-        value.to_owned(),
-        theme::font_mono(11.5),
-        value_color,
-    );
-    let unit_g = unit.map(|u| {
-        painter.layout_no_wrap(u.to_owned(), egui::FontId::proportional(10.0), value_color)
-    });
-    let gap_lv = if label_g.is_some() { 5.0 } else { 0.0 };
-    let gap_vu = if unit_g.is_some() { 2.0 } else { 0.0 };
-    let content_w = label_g.as_ref().map_or(0.0, |g| g.size().x)
-        + gap_lv
-        + value_g.size().x
-        + gap_vu
-        + unit_g.as_ref().map_or(0.0, |g| g.size().x);
-    let card_w = content_w + 16.0;
+/// 使用缓存好的文本布局绘制统计卡片，避免每帧重复排版
+pub fn stat_card(ui: &mut egui::Ui, card: &CachedStatCard) {
+    let gap_lv = if card.label.is_some() { 5.0 } else { 0.0 };
+    let gap_vu = if card.unit.is_some() { 2.0 } else { 0.0 };
+    let card_w = card.width() + 16.0;
     let (cell, _) = ui.allocate_exact_size(
         egui::vec2(card_w, HEADER_ROW_H),
         egui::Sense::hover(),
@@ -1326,16 +1497,24 @@ pub fn stat_card(
     );
     let cy = rect.center().y;
     let mut x = rect.left() + 8.0;
-    if let Some(g) = label_g {
+    if let Some(g) = &card.label {
         let w = g.size().x;
-        painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g, theme::MUTED);
+        painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g.clone(), theme::MUTED);
         x += w + gap_lv;
     }
-    let vw = value_g.size().x;
-    painter.galley(egui::pos2(x, cy - value_g.size().y / 2.0), value_g, value_color);
+    let vw = card.value.size().x;
+    painter.galley(
+        egui::pos2(x, cy - card.value.size().y / 2.0),
+        card.value.clone(),
+        card.color,
+    );
     x += vw + gap_vu;
-    if let Some(g) = unit_g {
-        painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g, value_color);
+    if let Some(g) = &card.unit {
+        painter.galley(
+            egui::pos2(x, cy - g.size().y / 2.0),
+            g.clone(),
+            card.color,
+        );
     }
 }
 
@@ -1374,7 +1553,11 @@ impl eframe::App for GetLogApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.repaint.is_none() {
+            self.repaint = Some(ctx.clone());
+        }
         self.process_events();
+        self.poll_bg();
         self.poll_engine();
         self.flush_dirty();
 
@@ -1433,7 +1616,7 @@ pub fn app_icon() -> Option<egui::IconData> {
 
 #[cfg(test)]
 mod tests {
-    use super::format_bytes;
+    use super::{clamp_layout, format_bytes};
 
     #[test]
     fn bytes_switch_to_kb_mb() {
@@ -1446,5 +1629,32 @@ mod tests {
             format_bytes(3 * 1024 * 1024 + 512 * 1024),
             ("3.5".to_string(), "MB")
         );
+    }
+
+    #[test]
+    fn narrow_window_hides_right_then_left_and_keeps_center() {
+        // 宽窗口：左右栏都显示且保持原宽度
+        let (left, right, lw, rw) = clamp_layout(1200.0, false, false, 274.0, 416.0);
+        assert!(left && right);
+        assert_eq!((lw, rw), (274.0, 416.0));
+
+        // 中等宽度：左右都显示，但总宽需为中间至少留出 104px
+        let (left, right, lw, rw) = clamp_layout(700.0, false, false, 274.0, 416.0);
+        assert!(left && right);
+        assert!(lw + rw <= 700.0 - 104.0 + 0.01, "lw={lw} rw={rw}");
+        assert!(lw >= 182.0 && rw >= 252.0);
+
+        // 较窄：优先收起右栏，左栏仍保留
+        let (left, right, _, _) = clamp_layout(500.0, false, false, 274.0, 416.0);
+        assert!(left && !right);
+
+        // 极窄：左栏也收起，仅保留中栏
+        let (left, right, _, _) = clamp_layout(250.0, false, false, 274.0, 416.0);
+        assert!(!left && !right);
+
+        // 用户手动收起左栏时尊重状态，右栏不受影响
+        let (left, right, _, rw) = clamp_layout(1200.0, true, false, 274.0, 416.0);
+        assert!(!left && right);
+        assert_eq!(rw, 416.0);
     }
 }

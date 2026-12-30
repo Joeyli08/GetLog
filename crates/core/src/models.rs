@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
@@ -299,7 +301,7 @@ pub struct HighlightSpan {
 }
 
 /// 渲染后的接收/发送帧，直接可交给前端展示
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct LogFrame {
     pub id: u64,
     pub direction: Direction,
@@ -307,13 +309,41 @@ pub struct LogFrame {
     pub delta_ms: f64,
     /// 格式化后的时间戳字符串（按当前 TimestampFormat）
     pub timestamp_text: String,
-    pub raw: Vec<u8>,
+    /// 原始字节共享引用，避免每帧深拷贝
+    pub raw: Arc<Vec<u8>>,
     /// 按当前显示模式与编码渲染的文本
     pub text: String,
-    /// 大写 HEX 文本
+    /// 大写 HEX 文本（按需生成：GUI 文本模式不计算，序列化时若为空自动补齐）
     pub hex: String,
     pub filtered_out: bool,
     pub highlights: Vec<HighlightSpan>,
+}
+
+impl Serialize for LogFrame {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        use serde::ser::SerializeStruct;
+        let mut st = serializer.serialize_struct("LogFrame", 10)?;
+        st.serialize_field("id", &self.id)?;
+        st.serialize_field("direction", &self.direction)?;
+        st.serialize_field("timestamp", &self.timestamp)?;
+        st.serialize_field("delta_ms", &self.delta_ms)?;
+        st.serialize_field("timestamp_text", &self.timestamp_text)?;
+        st.serialize_field("raw", self.raw.as_ref())?;
+        st.serialize_field("text", &self.text)?;
+        if self.hex.is_empty() {
+            // 延迟生成：只有真正需要输出 JSON / 导出 HEX 时才计算
+            let hex = crate::codec::format_hex(self.raw.as_slice(), true);
+            st.serialize_field("hex", &hex)?;
+        } else {
+            st.serialize_field("hex", &self.hex)?;
+        }
+        st.serialize_field("filtered_out", &self.filtered_out)?;
+        st.serialize_field("highlights", &self.highlights)?;
+        st.end()
+    }
 }
 
 /// 内存里只存原始帧，展示时按当前配置重渲染（切换编码/HEX/过滤即时生效）
@@ -323,7 +353,7 @@ pub(crate) struct StoredFrame {
     pub direction: Direction,
     pub timestamp: DateTime<Local>,
     pub delta_ms: f64,
-    pub raw: Vec<u8>,
+    pub raw: Arc<Vec<u8>>,
     /// 系统提示帧的文本（Direction::System 时使用，不参与 HEX 渲染）
     pub system_text: Option<String>,
 }
@@ -368,7 +398,7 @@ pub struct SendRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum EngineEvent {
     Frame {
-        frame: LogFrame,
+        frame: Arc<LogFrame>,
     },
     PortsChanged {
         ports: Vec<PortInfo>,
@@ -395,6 +425,8 @@ pub enum EngineEvent {
     },
     /// 系统提示行（对应设计稿「系统」徽标：已连接 / 校验失败等）
     System {
+        #[serde(default)]
+        id: u64,
         message: String,
         level: String,
         timestamp: DateTime<Local>,
@@ -402,4 +434,45 @@ pub enum EngineEvent {
     Error {
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_frame() -> LogFrame {
+        LogFrame {
+            id: 7,
+            direction: Direction::Rx,
+            timestamp: Local::now(),
+            delta_ms: 12.5,
+            timestamp_text: "12:00:00.000".into(),
+            raw: Arc::new(vec![0xAB, 0x01]),
+            text: "ab".into(),
+            hex: String::new(),
+            filtered_out: false,
+            highlights: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn serialize_fills_missing_hex_without_mutating_frame() {
+        let frame = sample_frame();
+        let value = serde_json::to_value(&frame).unwrap();
+        assert_eq!(value["hex"], "AB 01");
+        assert_eq!(value["raw"], serde_json::json!([171, 1]));
+        // 序列化只做延迟补齐，不修改内存中的帧，避免后续重复判断失效
+        assert!(frame.hex.is_empty());
+    }
+
+    #[test]
+    fn serialize_keeps_precomputed_hex_and_roundtrips() {
+        let mut frame = sample_frame();
+        frame.hex = "AB 01".into();
+        let value = serde_json::to_value(&frame).unwrap();
+        assert_eq!(value["hex"], "AB 01");
+        let back: LogFrame = serde_json::from_value(value).unwrap();
+        assert_eq!(back.hex, "AB 01");
+        assert_eq!(back.raw.as_slice(), &[0xAB, 0x01]);
+    }
 }

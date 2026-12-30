@@ -36,11 +36,14 @@ fn parse_rgb(s: &str) -> Option<[u8; 3]> {
 /// 关键词高亮匹配器：在后端计算好区间，前端只需按区间着色
 pub struct HighlightMatcher {
     rules: Vec<CompiledRule>,
+    /// 存在「大小写不敏感的字面量规则」时才需要整帧小写副本
+    needs_lower: bool,
 }
 
 impl HighlightMatcher {
     pub fn new(rules: &[HighlightRule]) -> Self {
         let mut compiled = Vec::new();
+        let mut needs_lower = false;
         for rule in rules.iter().filter(|r| r.enabled && !r.keyword.trim().is_empty()) {
             let (literal, regex) = if rule.regex {
                 let pattern = if rule.case_sensitive {
@@ -50,6 +53,9 @@ impl HighlightMatcher {
                 };
                 (None, Regex::new(&pattern).ok())
             } else {
+                if !rule.case_sensitive {
+                    needs_lower = true;
+                }
                 (
                     Some(if rule.case_sensitive {
                         rule.keyword.clone()
@@ -70,82 +76,69 @@ impl HighlightMatcher {
                 regex,
             });
         }
-        Self { rules: compiled }
+        Self {
+            rules: compiled,
+            needs_lower,
+        }
+    }
+
+    /// 当前文本是否需要整帧小写副本（供调用方与过滤器共享同一份结果）
+    pub fn wants_lowercase(&self, _text: &str) -> bool {
+        self.needs_lower && !self.rules.is_empty()
     }
 
     pub fn find_spans(&self, text: &str) -> Vec<HighlightSpan> {
+        self.find_spans_prepared(text, None)
+    }
+
+    /// 与 `find_spans` 相同，但可复用调用方已计算好的小写文本
+    pub fn find_spans_prepared(&self, text: &str, lower: Option<&str>) -> Vec<HighlightSpan> {
         if self.rules.is_empty() || text.is_empty() {
             return Vec::new();
         }
 
-        // 只有存在「大小写不敏感的字面量规则」时才需要整帧小写副本
-        let needs_lower = self
-            .rules
-            .iter()
-            .any(|r| r.regex.is_none() && r.literal.is_some() && !r.case_sensitive);
-        let lower: Option<String> = if needs_lower {
+        let computed = if self.needs_lower && lower.is_none() {
             Some(text.to_lowercase())
         } else {
             None
         };
-        let lower_changed = lower.as_deref().is_some_and(|l| l != text);
-        // 小写折叠改变字节长度时才需要映射表，且整帧只计算一次
-        let lower_map: Option<Vec<(usize, usize)>> = if lower_changed {
+        let lower: Option<&str> = if self.needs_lower {
+            lower.or(computed.as_deref())
+        } else {
+            None
+        };
+        let lower_changed = lower.is_some_and(|l| l != text);
+        // 纯 ASCII 文本小写后字节偏移完全不变，无需映射表；
+        // 只有非 ASCII 且大小写折叠改变了内容时才构建一次映射
+        let lower_map: Option<Vec<(usize, usize)>> = if lower_changed && !text.is_ascii() {
             Some(build_lower_byte_map(text))
         } else {
             None
         };
 
-        // 先在字节区间上完成匹配与重叠判定，未命中时完全不构建字符索引
+        // 直接在迭代过程中登记候选区间，未命中时完全不构建字符索引
         let mut byte_spans: Vec<(usize, usize, &CompiledRule)> = Vec::new();
         for rule in &self.rules {
-            let matches: Vec<(usize, usize)> = if let Some(re) = &rule.regex {
-                re.find_iter(text).map(|m| (m.start(), m.end())).collect()
+            if let Some(re) = &rule.regex {
+                for m in re.find_iter(text) {
+                    push_candidate(&mut byte_spans, text, rule, m.start(), m.end(), None);
+                }
             } else if let Some(lit) = &rule.literal {
                 if lit.is_empty() {
                     continue;
                 }
-                let haystack = if rule.case_sensitive {
-                    text
+                let (haystack, mapping) = if rule.case_sensitive {
+                    (text, None)
                 } else {
-                    lower.as_deref().unwrap_or(text)
+                    (lower.unwrap_or(text), lower_map.as_deref())
                 };
-                let mut found = Vec::new();
-                let mut start = 0;
+                let mut start = 0usize;
                 while let Some(pos) = haystack[start..].find(lit) {
                     let s = start + pos;
                     let e = s + lit.len();
-                    found.push((s, e));
+                    push_candidate(&mut byte_spans, text, rule, s, e, mapping);
                     start = e;
                 }
-                found
-            } else {
-                continue;
-            };
-
-            for (s, e) in matches {
-                let (bs, be) = if !rule.case_sensitive && rule.regex.is_none() {
-                    match &lower_map {
-                        Some(map) => map_lower_range(map, s, e, text.len()),
-                        None => (s, e),
-                    }
-                } else {
-                    (s, e)
-                };
-                if bs >= be
-                    || be > text.len()
-                    || !text.is_char_boundary(bs)
-                    || !text.is_char_boundary(be)
-                {
-                    continue;
-                }
-                if byte_spans
-                    .iter()
-                    .any(|&(a, b, _)| !(be <= a || bs >= b))
-                {
-                    continue; // 先匹配的规则优先，跳过重叠
-                }
-                byte_spans.push((bs, be, rule));
             }
         }
 
@@ -153,6 +146,26 @@ impl HighlightMatcher {
             return Vec::new();
         }
         byte_spans.sort_by_key(|&(bs, _, _)| bs);
+
+        // 纯 ASCII：字节偏移、字符偏移与 UTF-16 偏移三者完全一致
+        if text.is_ascii() {
+            return byte_spans
+                .into_iter()
+                .map(|(bs, be, rule)| HighlightSpan {
+                    start_char: bs,
+                    end_char: be,
+                    start_utf16: bs,
+                    end_utf16: be,
+                    rule_id: rule.id.clone(),
+                    color: rule.color.clone(),
+                    background: rule.background.clone(),
+                    start_byte: bs,
+                    end_byte: be,
+                    color_rgb: rule.color_rgb,
+                    background_rgb: rule.background_rgb,
+                })
+                .collect();
+        }
 
         // 预计算每个字符边界对应的 UTF-16 偏移与字节索引
         let mut char_offsets: Vec<(usize, usize)> = Vec::with_capacity(text.chars().count() + 1);
@@ -173,12 +186,7 @@ impl HighlightMatcher {
         for (bs, be, rule) in byte_spans {
             let sc = byte_to_char[bs];
             let ec = byte_to_char[be];
-            spans.push((sc, ec, bs, be, rule));
-        }
-        // byte_spans 已按起始字节排序，对应字符顺序也单调递增
-        spans
-            .into_iter()
-            .map(|(sc, ec, bs, be, rule)| HighlightSpan {
+            spans.push(HighlightSpan {
                 start_char: sc,
                 end_char: ec,
                 start_utf16: char_offsets[sc].1,
@@ -190,9 +198,35 @@ impl HighlightMatcher {
                 end_byte: be,
                 color_rgb: rule.color_rgb,
                 background_rgb: rule.background_rgb,
-            })
-            .collect()
+            });
+        }
+        spans
     }
+}
+
+fn push_candidate<'a>(
+    byte_spans: &mut Vec<(usize, usize, &'a CompiledRule)>,
+    text: &str,
+    rule: &'a CompiledRule,
+    s: usize,
+    e: usize,
+    lower_map: Option<&[(usize, usize)]>,
+) {
+    let (bs, be) = match lower_map {
+        Some(map) => map_lower_range(map, s, e, text.len()),
+        None => (s, e),
+    };
+    if bs >= be
+        || be > text.len()
+        || !text.is_char_boundary(bs)
+        || !text.is_char_boundary(be)
+    {
+        return;
+    }
+    if byte_spans.iter().any(|&(a, b, _)| !(be <= a || bs >= b)) {
+        return; // 先匹配的规则优先，跳过重叠
+    }
+    byte_spans.push((bs, be, rule));
 }
 
 /// 记录小写字符串每个字符起点到原文字节偏移的映射
@@ -292,5 +326,27 @@ mod tests {
         assert_eq!(spans[0].end_byte, 3);
         assert_eq!(spans[0].start_char, 1);
         assert_eq!(spans[0].end_char, 2);
+    }
+
+    #[test]
+    fn ascii_fast_path_and_prepared_lower_match_direct() {
+        let rules = vec![HighlightRule {
+            id: "e".into(),
+            keyword: "ERROR".into(),
+            color: "#ff0000".into(),
+            ..Default::default()
+        }];
+        let m = HighlightMatcher::new(&rules);
+        let text = "abc error xyz";
+        let lower = text.to_lowercase();
+        let direct = m.find_spans(text);
+        let prepared = m.find_spans_prepared(text, Some(&lower));
+        assert_eq!(direct.len(), 1);
+        assert_eq!(prepared.len(), 1);
+        assert_eq!(prepared[0].start_char, 4);
+        assert_eq!(prepared[0].end_char, 9);
+        assert_eq!(prepared[0].start_utf16, 4);
+        assert_eq!(prepared[0].start_byte, 4);
+        assert!(m.wants_lowercase(text));
     }
 }

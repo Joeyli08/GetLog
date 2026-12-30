@@ -47,8 +47,21 @@ impl FilterMatcher {
         }
     }
 
+    /// 当前文本是否需要整帧小写副本才能完成匹配（供调用方与高亮共享同一份小写结果）
+    pub fn wants_lowercase(&self, text: &str) -> bool {
+        if !self.enabled || self.regex.is_some() || self.case_sensitive {
+            return false;
+        }
+        !(self.ascii_only && text.is_ascii())
+    }
+
     /// 返回 true 表示该帧不应显示（过滤掉）。注意：过滤只影响显示，不影响日志录制。
     pub fn is_filtered(&self, text: &str) -> bool {
+        self.is_filtered_prepared(text, None)
+    }
+
+    /// 与 `is_filtered` 相同，但可复用调用方已计算好的小写文本，避免重复分配
+    pub fn is_filtered_prepared(&self, text: &str, lower: Option<&str>) -> bool {
         if !self.enabled {
             return false;
         }
@@ -70,7 +83,14 @@ impl FilterMatcher {
                                 .any(|w| w.eq_ignore_ascii_case(needle))
                     })
                 } else {
-                    let lower = text.to_lowercase();
+                    let owned;
+                    let lower = match lower {
+                        Some(l) => l,
+                        None => {
+                            owned = text.to_lowercase();
+                            owned.as_str()
+                        }
+                    };
                     self.keywords.iter().any(|k| lower.contains(k.as_str()))
                 }
             }
@@ -143,5 +163,24 @@ mod tests {
         let m2 = FilterMatcher::new(&cfg_sensitive);
         assert!(m2.is_filtered("error"));
         assert!(!m2.is_filtered("ERROR"));
+    }
+
+    #[test]
+    fn prepared_lower_shared_result_matches_direct_call() {
+        let cfg = FilterConfig {
+            enabled: true,
+            mode: FilterMode::Exclude,
+            keywords: vec!["错误".into(), "Timeout".into()],
+            case_sensitive: false,
+            regex: false,
+        };
+        let m = FilterMatcher::new(&cfg);
+        let text = "发生错误 timeout";
+        let lower = text.to_lowercase();
+        assert!(m.wants_lowercase(text));
+        assert_eq!(m.is_filtered_prepared(text, Some(&lower)), m.is_filtered(text));
+        assert!(m.is_filtered_prepared("TIMEOUT", Some("timeout")));
+        assert!(m.is_filtered("TIMEOUT"));
+        assert!(!m.is_filtered_prepared("ERROR", Some("error")));
     }
 }

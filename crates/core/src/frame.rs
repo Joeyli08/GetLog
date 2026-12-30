@@ -178,7 +178,13 @@ impl Framer {
     }
 
     fn take_frame_with(&mut self, started_at: DateTime<Local>) -> FramePiece {
-        let raw = std::mem::take(&mut self.pending);
+        // 仅按当前帧长度复制一次，pending 保留已分配的缓冲容量供下一帧复用，
+        // 避免每帧 take 后从头多次扩容
+        let raw = self.pending.clone();
+        self.pending.clear();
+        if self.pending.capacity() > 128 * 1024 {
+            self.pending.shrink_to(4096);
+        }
         self.pending_since = None;
         FramePiece { raw, started_at }
     }
@@ -208,6 +214,16 @@ mod tests {
         assert_eq!(String::from_utf8(a[0].raw.clone()).unwrap(), "hello");
         assert_eq!(b.len(), 1);
         assert_eq!(String::from_utf8(b[0].raw.clone()).unwrap(), "world");
+    }
+
+    #[test]
+    fn flush_emits_pending_bytes_on_disconnect() {
+        let mut f = Framer::new(cfg(FrameMode::TextLine, NewlineMode::Auto));
+        let t = Local::now();
+        assert!(f.push(b"tail-without-newline", t).is_empty());
+        let piece = f.flush(t).expect("残余数据应被吐出");
+        assert_eq!(piece.raw, b"tail-without-newline".to_vec());
+        assert!(f.flush(t).is_none());
     }
 
     #[test]

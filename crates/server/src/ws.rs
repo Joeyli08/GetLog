@@ -14,14 +14,23 @@ async fn handle_socket(mut socket: WebSocket, state: AppState) {
     let engine = state.engine.clone();
     let mut rx = state.events.subscribe();
 
-    let snapshot = json!({
-        "type": "snapshot",
-        "ports": engine.list_ports(),
-        "status": engine.status(),
-        "config": engine.config(),
-        "log": engine.log_status(),
-        "recent_frames": engine.frames(200, false),
-    });
+    // 快照构建包含串口枚举与历史帧渲染，放到阻塞线程池避免卡住异步运行时
+    let snap_engine = engine.clone();
+    let snapshot = match tokio::task::spawn_blocking(move || {
+        json!({
+            "type": "snapshot",
+            "ports": snap_engine.list_ports(),
+            "status": snap_engine.status(),
+            "config": snap_engine.config(),
+            "log": snap_engine.log_status(),
+            "recent_frames": snap_engine.frames(200, false),
+        })
+    })
+    .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(_) => return,
+    };
     if socket
         .send(Message::Text(snapshot.to_string().into()))
         .await

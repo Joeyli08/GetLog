@@ -5,7 +5,7 @@ use egui::{Align, Color32, CursorIcon, FontId, Layout, Margin, RichText, Sense, 
 use getlog_core::config::ConfigPatch;
 use getlog_core::models::{Direction, DisplayMode, LogFrame, TimestampFormat};
 
-use super::{format_bytes, stat_card, AnaDock, GetLogApp, HEADER_ROW_H, WINDOW_PAD};
+use super::{format_bytes, stat_card, AnaDock, CachedStatCard, GetLogApp, HEADER_ROW_H, WINDOW_PAD};
 use crate::theme;
 
 /// 标题栏圆角框内边距与下方间距：内容行 28 + 上下各 2 + 间距 4 = 36
@@ -250,6 +250,9 @@ impl GetLogApp {
                 // 窄宽度只保留「当前会话」四个字，其余控件隐藏
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("当前会话").size(13.5).strong());
+                    if self.reloading {
+                        ui.label(RichText::new("重新渲染中…").size(10.5).color(theme::OUTLINE));
+                    }
                 });
                 return;
             }
@@ -283,6 +286,9 @@ impl GetLogApp {
                         ui.add_space(4.0);
                     }
                     self.header_stats(ui);
+                    if self.reloading {
+                        ui.label(RichText::new("重新渲染中…").size(10.5).color(theme::OUTLINE));
+                    }
                 });
             });
         });
@@ -296,6 +302,9 @@ impl GetLogApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new("当前会话").size(13.0).strong());
+                if self.reloading {
+                    ui.label(RichText::new("重新渲染中…").size(10.0).color(theme::OUTLINE));
+                }
                 if w >= 330.0 {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -317,8 +326,8 @@ impl GetLogApp {
         ui.add_space(HEADER_GAP);
     }
 
-    /// 状态数字变化时才重新格式化，避免每帧重复分配字符串
-    fn refresh_stats_cache(&mut self) {
+    /// 状态数字变化时才重新格式化并排版文本，其余帧直接复用缓存
+    fn refresh_stats_cache(&mut self, ui: &egui::Ui) {
         let rate = self.status.rx_rate_bps;
         let key = (
             self.status.rx_bytes,
@@ -326,7 +335,7 @@ impl GetLogApp {
             rate.to_bits(),
             self.status.duration_secs,
         );
-        if self.stats_cache.key == Some(key) {
+        if self.stats_cache.key == Some(key) && self.stats_cache.cards.is_some() {
             return;
         }
         let (rate_txt, rate_unit) = if rate >= 1024.0 * 1024.0 {
@@ -340,26 +349,40 @@ impl GetLogApp {
         let time_txt = format!("{:02}:{:02}", sec / 60, sec % 60);
         let (rx_txt, rx_unit) = format_bytes(self.status.rx_bytes);
         let (tx_txt, tx_unit) = format_bytes(self.status.tx_bytes);
-        let cache = &mut self.stats_cache;
-        cache.key = Some(key);
-        cache.rate_txt = rate_txt;
-        cache.rate_unit = rate_unit;
-        cache.time_txt = time_txt;
-        cache.rx_txt = rx_txt;
-        cache.rx_unit = rx_unit;
-        cache.tx_txt = tx_txt;
-        cache.tx_unit = tx_unit;
+        let make = |label: Option<&str>,
+                    value: &str,
+                    unit: Option<&str>,
+                    color: Color32|
+         -> CachedStatCard {
+            let painter = ui.painter();
+            CachedStatCard {
+                label: label.map(|l| {
+                    painter.layout_no_wrap(l.to_owned(), egui::FontId::proportional(10.5), theme::MUTED)
+                }),
+                value: painter.layout_no_wrap(value.to_owned(), theme::font_mono(11.5), color),
+                unit: unit.map(|u| {
+                    painter.layout_no_wrap(u.to_owned(), egui::FontId::proportional(10.0), color)
+                }),
+                color,
+            }
+        };
+        let cards = [
+            make(None, &time_txt, None, theme::MUTED),
+            make(None, &rate_txt, Some(rate_unit), theme::MUTED),
+            make(Some("TX"), &tx_txt, Some(tx_unit), theme::PRIMARY_DARK),
+            make(Some("RX"), &rx_txt, Some(rx_unit), theme::PRIMARY_DARK),
+        ];
+        self.stats_cache.key = Some(key);
+        self.stats_cache.cards = Some(cards);
     }
 
     /// 右侧统计卡片：未连接 / RX / TX / 速率 / 时间（速率与时间只显示数值）
     fn header_stats(&mut self, ui: &mut egui::Ui) {
-        self.refresh_stats_cache();
-        {
-            let c = &self.stats_cache;
-            stat_card(ui, None, &c.time_txt, None, theme::MUTED);
-            stat_card(ui, None, &c.rate_txt, Some(c.rate_unit), theme::MUTED);
-            stat_card(ui, Some("TX"), &c.tx_txt, Some(c.tx_unit), theme::PRIMARY_DARK);
-            stat_card(ui, Some("RX"), &c.rx_txt, Some(c.rx_unit), theme::PRIMARY_DARK);
+        self.refresh_stats_cache(ui);
+        if let Some(cards) = self.stats_cache.cards.as_ref() {
+            for card in cards {
+                stat_card(ui, card);
+            }
         }
         ui.add_space(2.0);
         self.connection_pill(ui);
@@ -601,18 +624,24 @@ fn base_fmt(color: Color32) -> TextFormat {
     }
 }
 
-fn print_row(ui: &mut egui::Ui, f: &LogFrame) {
+/// 当前会话与日志分析共用的行布局构建：时间戳 + 高亮正文由各自追加
+fn base_row_job(f: &LogFrame, timestamp_color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    let ts_fmt = TextFormat {
-        font_id: theme::font_mono(11.0),
-        color: theme::OUTLINE,
-        ..Default::default()
-    };
     if !f.timestamp_text.is_empty() {
+        let ts_fmt = TextFormat {
+            font_id: theme::font_mono(11.0),
+            color: timestamp_color,
+            ..Default::default()
+        };
         job.append(&f.timestamp_text, 0.0, ts_fmt);
         job.append("  ", 0.0, base_fmt(theme::TEXT));
     }
+    job
+}
+
+fn print_row(ui: &mut egui::Ui, f: &LogFrame) {
+    let mut job = base_row_job(f, theme::OUTLINE);
     match f.direction {
         Direction::Rx => {
             let fmt = TextFormat {
@@ -652,17 +681,7 @@ fn print_row(ui: &mut egui::Ui, f: &LogFrame) {
 }
 
 fn ana_row(ui: &mut egui::Ui, f: &LogFrame) {
-    let mut job = LayoutJob::default();
-    job.wrap.max_width = f32::INFINITY;
-    if !f.timestamp_text.is_empty() {
-        let fmt = TextFormat {
-            font_id: theme::font_mono(11.0),
-            color: Color32::from_rgb(0xC2, 0x41, 0x0C),
-            ..Default::default()
-        };
-        job.append(&f.timestamp_text, 0.0, fmt);
-        job.append("  ", 0.0, base_fmt(theme::TEXT));
-    }
+    let mut job = base_row_job(f, Color32::from_rgb(0xC2, 0x41, 0x0C));
     push_highlighted(&mut job, &f.text, f, base_fmt(theme::TEXT));
     ui.add(egui::Label::new(job).selectable(true));
 }

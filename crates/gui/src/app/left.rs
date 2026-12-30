@@ -81,49 +81,59 @@ impl GetLogApp {
                         // 串口号
                         ui.horizontal(|ui| {
                             ui.add_sized([48.0, 22.0], egui::Label::new(RichText::new("串口号").size(12.0).color(theme::MUTED)));
-                            let cur = if self.status.connected {
-                                self.status.port.clone().unwrap_or_default()
+                            let cur_text = if self.status.connected {
+                                self.status.port.as_deref().unwrap_or("")
                             } else if !self.selected_port.is_empty() {
-                                self.selected_port.clone()
+                                self.selected_port.as_str()
                             } else {
-                                self.config.port.name.clone()
+                                self.config.port.name.as_str()
                             };
-                            let mut ports = self.ports.clone();
-                            if !cur.is_empty() && !ports.iter().any(|p| p.name == cur) {
-                                ports.insert(0, getlog_core::models::PortInfo {
-                                    name: cur.clone(),
-                                    friendly_name: Some("当前连接".into()),
-                                    manufacturer: None,
-                                    serial_number: None,
-                                    vid_pid: None,
-                                    port_type: "Connected".into(),
-                                });
-                            }
-                            let selected_text = if cur.is_empty() { "暂无串口".to_string() } else { cur.clone() };
+                            let selected_text = if cur_text.is_empty() {
+                                "暂无串口".to_string()
+                            } else {
+                                cur_text.to_string()
+                            };
                             ui.scope(|ui| {
                                 style_gray_field(ui);
                                 egui::ComboBox::from_id_salt("port_combo")
                                     .width(full_w - 56.0)
                                     .selected_text(selected_text)
                                     .show_ui(ui, |ui| {
-                                        for p in &ports {
-                                            let desc = [p.friendly_name.clone(), Some(p.port_type.clone())]
-                                                .into_iter()
-                                                .flatten()
-                                                .filter(|s| !s.is_empty())
-                                                .collect::<Vec<_>>()
-                                                .join(" · ");
+                                        // 下拉内容仅在展开时构建，避免每帧克隆整份端口列表
+                                        let cur = if self.status.connected {
+                                            self.status.port.clone().unwrap_or_default()
+                                        } else if !self.selected_port.is_empty() {
+                                            self.selected_port.clone()
+                                        } else {
+                                            self.config.port.name.clone()
+                                        };
+                                        let mut picked: Option<String> = None;
+                                        if !cur.is_empty() && !self.ports.iter().any(|p| p.name == cur) {
+                                            let label = format!("{} · 当前连接", cur);
+                                            if ui.selectable_label(self.selected_port == cur, label).clicked() {
+                                                picked = Some(cur.clone());
+                                            }
+                                        }
+                                        for p in &self.ports {
+                                            let desc = match (p.friendly_name.as_deref(), p.port_type.as_str()) {
+                                                (Some(f), t) if !f.is_empty() && !t.is_empty() => format!("{f} · {t}"),
+                                                (Some(f), _) if !f.is_empty() => f.to_string(),
+                                                (_, t) => t.to_string(),
+                                            };
                                             let text = if desc.is_empty() || desc == "Connected" {
                                                 p.name.clone()
                                             } else {
                                                 format!("{} · {}", p.name, desc)
                                             };
                                             if ui.selectable_label(self.selected_port == p.name, text).clicked() {
-                                                self.selected_port = p.name.clone();
-                                                let mut ps = self.config.port.clone();
-                                                ps.name = p.name.clone();
-                                                self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
+                                                picked = Some(p.name.clone());
                                             }
+                                        }
+                                        if let Some(name) = picked {
+                                            self.selected_port = name.clone();
+                                            let mut ps = self.config.port.clone();
+                                            ps.name = name;
+                                            self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
                                         }
                                     });
                             });
@@ -155,11 +165,12 @@ impl GetLogApp {
                                         if resp.double_clicked() {
                                             resp.request_focus();
                                         }
+                                        let parsed = self.baud_text.trim().parse::<u32>().ok();
                                         let try_commit = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                            || (!resp.has_focus() && self.baud_text.trim() != cur.to_string());
+                                            || (!resp.has_focus() && parsed != Some(cur));
                                         if try_commit {
-                                            match self.baud_text.trim().parse::<u32>() {
-                                                Ok(n) if (300..=4_000_000).contains(&n) => {
+                                            match parsed {
+                                                Some(n) if (300..=4_000_000).contains(&n) => {
                                                     if n != cur {
                                                         let mut ps = self.config.port.clone();
                                                         ps.baud_rate = n;
