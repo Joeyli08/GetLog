@@ -48,159 +48,195 @@ impl GetLogApp {
             .collapsible(false)
             .resizable(false)
             .default_width(540.0)
-            .default_pos(centered_pos(ctx, 540.0, 610.0))
+            .default_pos(centered_pos(ctx, 540.0, 700.0))
             .show(ctx, |ui| {
                 ui.set_width(520.0);
+                // 接收编码 / 时间戳格式：各自独立圆角分组框
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("接收编码").size(11.5).strong().color(theme::MUTED));
-                        egui::ComboBox::from_id_salt("set_encoding")
-                            .width(236.0)
-                            .selected_text(encoding_label(self.settings.encoding))
-                            .show_ui(ui, |ui| {
-                                for e in [TextEncoding::Utf8, TextEncoding::Gbk, TextEncoding::Latin1] {
-                                    ui.selectable_value(&mut self.settings.encoding, e, encoding_label(e));
-                                }
-                            });
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    theme::section_frame().show(ui, |ui| {
+                        ui.set_width(234.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("接收编码").size(11.5).strong().color(theme::MUTED));
+                            ui.add_space(4.0);
+                            egui::ComboBox::from_id_salt("set_encoding")
+                                .width(214.0)
+                                .selected_text(encoding_label(self.settings.encoding))
+                                .show_ui(ui, |ui| {
+                                    for e in [TextEncoding::Utf8, TextEncoding::Gbk, TextEncoding::Latin1] {
+                                        ui.selectable_value(&mut self.settings.encoding, e, encoding_label(e));
+                                    }
+                                });
+                        });
                     });
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("时间戳格式").size(11.5).strong().color(theme::MUTED));
-                        egui::ComboBox::from_id_salt("set_ts")
-                            .width(236.0)
-                            .selected_text(ts_label(self.settings.timestamp_format))
-                            .show_ui(ui, |ui| {
-                                for t in [
-                                    TimestampFormat::DateTimeMs,
-                                    TimestampFormat::TimeMs,
-                                    TimestampFormat::DeltaMs,
-                                    TimestampFormat::DeltaUs,
-                                    TimestampFormat::None,
-                                ] {
-                                    ui.selectable_value(&mut self.settings.timestamp_format, t, ts_label(t));
-                                }
-                            });
+                    theme::section_frame().show(ui, |ui| {
+                        ui.set_width(234.0);
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new("时间戳格式").size(11.5).strong().color(theme::MUTED));
+                            ui.add_space(4.0);
+                            egui::ComboBox::from_id_salt("set_ts")
+                                .width(214.0)
+                                .selected_text(ts_label(self.settings.timestamp_format))
+                                .show_ui(ui, |ui| {
+                                    for t in [
+                                        TimestampFormat::DateTimeMs,
+                                        TimestampFormat::TimeMs,
+                                        TimestampFormat::DeltaMs,
+                                        TimestampFormat::DeltaUs,
+                                        TimestampFormat::None,
+                                    ] {
+                                        ui.selectable_value(&mut self.settings.timestamp_format, t, ts_label(t));
+                                    }
+                                });
+                        });
                     });
                 });
 
-                ui.add_space(10.0);
-                ui.label(RichText::new("日志文件名模板（默认 %PORT_%Y-%m-%d_%H-%M-%S.log，后缀固定 .log）").size(11.5).strong().color(theme::MUTED));
-                ui.add_space(3.0);
-                styled_field(ui, &mut self.settings.log_pattern, 496.0);
+                ui.add_space(8.0);
+                // 日志文件名模板：独立圆角分组框
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(502.0);
+                    ui.label(RichText::new("日志文件名模板（默认 %PORT_%Y-%m-%d_%H-%M-%S.log，后缀固定 .log）").size(11.5).strong().color(theme::MUTED));
+                    ui.add_space(4.0);
+                    styled_field(ui, &mut self.settings.log_pattern, 470.0);
+                });
 
-                ui.add_space(10.0);
-                ui.label(RichText::new("日志文件保存地址（Windows 默认 D:\\LOG，后缀 .log）").size(11.5).strong().color(theme::MUTED));
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    styled_field(ui, &mut self.settings.log_dir, 272.0);
-                    if ui.button("选择文件夹…").clicked() {
-                        let start = PathBuf::from(self.settings.log_dir.trim());
-                        let dialog = if start.is_dir() {
-                            rfd::FileDialog::new().set_directory(&start)
-                        } else {
-                            rfd::FileDialog::new()
-                        };
-                        if let Some(dir) = dialog.pick_folder() {
-                            self.settings.log_dir = dir.display().to_string();
+                ui.add_space(8.0);
+                // 日志文件保存地址：独立圆角分组框
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(502.0);
+                    ui.label(RichText::new("日志文件保存地址（Windows 默认 D:\\LOG，后缀 .log）").size(11.5).strong().color(theme::MUTED));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        styled_field(ui, &mut self.settings.log_dir, 252.0);
+                        if ui.button("选择文件夹…").clicked() {
+                            let start = PathBuf::from(self.settings.log_dir.trim());
+                            let dialog = if start.is_dir() {
+                                rfd::FileDialog::new().set_directory(&start)
+                            } else {
+                                rfd::FileDialog::new()
+                            };
+                            if let Some(dir) = dialog.pick_folder() {
+                                self.settings.log_dir = dir.display().to_string();
+                                apply_dir = true;
+                            }
+                        }
+                        if ui.button("应用路径").clicked() {
                             apply_dir = true;
                         }
-                    }
-                    if ui.button("应用路径").clicked() {
-                        apply_dir = true;
+                    });
+                    let log_status = if self.log.active {
+                        format!(
+                            "正在写入：{} · {} B",
+                            self.log.file_path.clone().unwrap_or_default(),
+                            self.log.bytes_written
+                        )
+                    } else {
+                        "日志未开启（显示过滤不影响日志内容）".to_string()
+                    };
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(log_status).size(11.0).color(theme::MUTED));
+                });
+
+                ui.add_space(8.0);
+                // 文件分包：独立圆角分组框
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(502.0);
+                    ui.label(RichText::new("文件分包").size(11.5).strong().color(theme::MUTED));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.settings.log_split_enabled, "启用文件分包");
+                        if self.settings.log_split_enabled {
+                            egui::ComboBox::from_id_salt("set_split_mode")
+                                .width(130.0)
+                                .selected_text(match self.settings.log_split_mode {
+                                    LogSplitMode::Size => "按文件大小",
+                                    LogSplitMode::Time => "按时间",
+                                })
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Size, "按文件大小");
+                                    ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Time, "按时间");
+                                });
+                        }
+                    });
+                    if self.settings.log_split_enabled {
+                        match self.settings.log_split_mode {
+                            LogSplitMode::Size => {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.settings.log_split_size_mb)
+                                            .range(1..=4096)
+                                            .speed(1.0)
+                                            .suffix(" MB"),
+                                    );
+                                    ui.label(RichText::new("新建一个文件（原名后加 (1)、(2)…）").size(11.0).color(theme::MUTED));
+                                });
+                            }
+                            LogSplitMode::Time => {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.settings.log_split_minutes)
+                                            .range(1..=10080)
+                                            .speed(1.0)
+                                            .suffix(" 分钟"),
+                                    );
+                                    ui.label(RichText::new("新建一个文件").size(11.0).color(theme::MUTED));
+                                    for (label, mins) in [("5分", 5), ("15分", 15), ("30分", 30), ("1小时", 60), ("1天", 1440)] {
+                                        if ui.small_button(label).clicked() {
+                                            self.settings.log_split_minutes = mins;
+                                        }
+                                    }
+                                });
+                            }
+                        }
                     }
                 });
-                let log_status = if self.log.active {
-                    format!(
-                        "正在写入：{} · {} B",
-                        self.log.file_path.clone().unwrap_or_default(),
-                        self.log.bytes_written
-                    )
-                } else {
-                    "日志未开启（显示过滤不影响日志内容）".to_string()
-                };
-                ui.add_space(4.0);
-                ui.label(RichText::new(log_status).size(11.0).color(theme::MUTED));
 
-                ui.add_space(10.0);
-                ui.label(RichText::new("文件分包").size(11.5).strong().color(theme::MUTED));
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.settings.log_split_enabled, "启用文件分包");
-                    if self.settings.log_split_enabled {
-                        egui::ComboBox::from_id_salt("set_split_mode")
-                            .width(130.0)
-                            .selected_text(match self.settings.log_split_mode {
-                                LogSplitMode::Size => "按文件大小",
-                                LogSplitMode::Time => "按时间",
+                ui.add_space(8.0);
+                // 显示过滤：独立圆角分组框
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(502.0);
+                    ui.label(RichText::new("显示过滤（逗号或分号分隔多个关键词，只影响屏幕显示）").size(11.5).strong().color(theme::MUTED));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.settings.filter_keywords)
+                                .hint_text("例如 DEBUG, heartbeat")
+                                .desired_width(352.0),
+                        );
+                        egui::ComboBox::from_id_salt("set_filter_mode")
+                            .width(108.0)
+                            .selected_text(match self.settings.filter_mode {
+                                FilterMode::Exclude => "排除命中",
+                                FilterMode::Include => "仅显示命中",
                             })
                             .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Size, "按文件大小");
-                                ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Time, "按时间");
+                                ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Exclude, "排除命中");
+                                ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Include, "仅显示命中");
                             });
-                    }
+                    });
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.settings.filter_case, "区分大小写");
+                        ui.checkbox(&mut self.settings.filter_regex, "正则");
+                    });
                 });
-                if self.settings.log_split_enabled {
-                    match self.settings.log_split_mode {
-                        LogSplitMode::Size => {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
-                                ui.add(
-                                    egui::DragValue::new(&mut self.settings.log_split_size_mb)
-                                        .range(1..=4096)
-                                        .speed(1.0)
-                                        .suffix(" MB"),
-                                );
-                                ui.label(RichText::new("新建一个文件（原名后加 (1)、(2)…）").size(11.0).color(theme::MUTED));
-                            });
-                        }
-                        LogSplitMode::Time => {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
-                                ui.add(
-                                    egui::DragValue::new(&mut self.settings.log_split_minutes)
-                                        .range(1..=10080)
-                                        .speed(1.0)
-                                        .suffix(" 分钟"),
-                                );
-                                ui.label(RichText::new("新建一个文件").size(11.0).color(theme::MUTED));
-                                for (label, mins) in [("5分", 5), ("15分", 15), ("30分", 30), ("1小时", 60), ("1天", 1440)] {
-                                    if ui.small_button(label).clicked() {
-                                        self.settings.log_split_minutes = mins;
-                                    }
-                                }
-                            });
-                        }
-                    }
-                }
 
-                ui.add_space(10.0);
-                ui.label(RichText::new("显示过滤（逗号或分号分隔多个关键词，只影响屏幕显示）").size(11.5).strong().color(theme::MUTED));
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.settings.filter_keywords)
-                            .hint_text("例如 DEBUG, heartbeat")
-                            .desired_width(390.0),
-                    );
-                    egui::ComboBox::from_id_salt("set_filter_mode")
-                        .width(108.0)
-                        .selected_text(match self.settings.filter_mode {
-                            FilterMode::Exclude => "排除命中",
-                            FilterMode::Include => "仅显示命中",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Exclude, "排除命中");
-                            ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Include, "仅显示命中");
-                        });
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.settings.filter_case, "区分大小写");
-                    ui.checkbox(&mut self.settings.filter_regex, "正则");
-                    ui.checkbox(&mut self.settings.log_timestamp, "日志每行加时间戳");
-                    ui.checkbox(&mut self.settings.log_tx, "日志包含发送内容");
-                });
-                ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.settings.log_save_filtered, "同时保存过滤文件");
+                ui.add_space(8.0);
+                // 日志内容：独立圆角分组框
+                theme::section_frame().show(ui, |ui| {
+                    ui.set_width(502.0);
+                    ui.label(RichText::new("日志内容").size(11.5).strong().color(theme::MUTED));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.checkbox(&mut self.settings.log_timestamp, "日志每行加时间戳");
+                        ui.checkbox(&mut self.settings.log_tx, "日志包含发送内容");
+                        ui.checkbox(&mut self.settings.log_save_filtered, "同时保存过滤文件");
+                    });
                     ui.label(
-                        RichText::new("开启后「日志分析」内容另存为 <日志文件名>(filter).log")
+                        RichText::new("开启「同时保存过滤文件」后，「日志分析」内容另存为 <日志文件名>(filter).log")
                             .size(10.5)
                             .color(theme::MUTED),
                     );

@@ -7,6 +7,31 @@ use getlog_core::models::{DataBits, FlowControl, LineEnding, Parity, SendFormat,
 use super::{GetLogApp, LEFT_DEFAULT_WIDTH, LEFT_MIN_WIDTH, PANEL_GAP, WINDOW_PAD};
 use crate::theme;
 
+/// 左栏串口号 / 波特率输入框的灰底样式（圆角 6、无描边）
+const FIELD_BG: Color32 = Color32::from_rgb(0xE6, 0xE6, 0xE6);
+const FIELD_BG_HOVER: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
+const FIELD_H: f32 = 28.0;
+
+fn style_gray_field(ui: &mut egui::Ui) {
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.weak_bg_fill = FIELD_BG;
+    w.inactive.bg_fill = FIELD_BG;
+    w.inactive.bg_stroke = Stroke::NONE;
+    w.inactive.corner_radius = egui::CornerRadius::same(6);
+    w.hovered.weak_bg_fill = FIELD_BG_HOVER;
+    w.hovered.bg_fill = FIELD_BG_HOVER;
+    w.hovered.bg_stroke = Stroke::NONE;
+    w.hovered.corner_radius = egui::CornerRadius::same(6);
+    w.active.weak_bg_fill = FIELD_BG_HOVER;
+    w.active.bg_fill = FIELD_BG_HOVER;
+    w.active.bg_stroke = Stroke::NONE;
+    w.active.corner_radius = egui::CornerRadius::same(6);
+    w.open.weak_bg_fill = FIELD_BG;
+    w.open.bg_fill = FIELD_BG;
+    w.open.bg_stroke = Stroke::NONE;
+    w.open.corner_radius = egui::CornerRadius::same(6);
+}
+
 impl GetLogApp {
     pub fn ui_left(&mut self, ctx: &egui::Context) {
         // 收起后完全隐藏（展开请用顶部「串口」按钮）
@@ -75,101 +100,118 @@ impl GetLogApp {
                                 });
                             }
                             let selected_text = if cur.is_empty() { "暂无串口".to_string() } else { cur.clone() };
-                            egui::ComboBox::from_id_salt("port_combo")
-                                .width(full_w - 56.0)
-                                .selected_text(selected_text)
-                                .show_ui(ui, |ui| {
-                                    for p in &ports {
-                                        let desc = [p.friendly_name.clone(), Some(p.port_type.clone())]
-                                            .into_iter()
-                                            .flatten()
-                                            .filter(|s| !s.is_empty())
-                                            .collect::<Vec<_>>()
-                                            .join(" · ");
-                                        let text = if desc.is_empty() || desc == "Connected" {
-                                            p.name.clone()
-                                        } else {
-                                            format!("{} · {}", p.name, desc)
-                                        };
-                                        if ui.selectable_label(self.selected_port == p.name, text).clicked() {
-                                            self.selected_port = p.name.clone();
-                                            let mut ps = self.config.port.clone();
-                                            ps.name = p.name.clone();
-                                            self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
+                            ui.scope(|ui| {
+                                style_gray_field(ui);
+                                egui::ComboBox::from_id_salt("port_combo")
+                                    .width(full_w - 56.0)
+                                    .selected_text(selected_text)
+                                    .show_ui(ui, |ui| {
+                                        for p in &ports {
+                                            let desc = [p.friendly_name.clone(), Some(p.port_type.clone())]
+                                                .into_iter()
+                                                .flatten()
+                                                .filter(|s| !s.is_empty())
+                                                .collect::<Vec<_>>()
+                                                .join(" · ");
+                                            let text = if desc.is_empty() || desc == "Connected" {
+                                                p.name.clone()
+                                            } else {
+                                                format!("{} · {}", p.name, desc)
+                                            };
+                                            if ui.selectable_label(self.selected_port == p.name, text).clicked() {
+                                                self.selected_port = p.name.clone();
+                                                let mut ps = self.config.port.clone();
+                                                ps.name = p.name.clone();
+                                                self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
+                                            }
                                         }
-                                    }
-                                });
+                                    });
+                            });
                         });
 
-                        // 波特率：双击数字或点「自定义…」都直接在右侧数字框内输入，不再弹出独立窗口
+                        // 波特率：与上方串口号一致的灰底圆角框，数字可直接编辑，右侧箭头展开预设
                         ui.horizontal(|ui| {
-                            ui.add_sized([48.0, 22.0], egui::Label::new(RichText::new("波特率").size(12.0).color(theme::MUTED)));
+                            ui.add_sized([48.0, FIELD_H], egui::Label::new(RichText::new("波特率").size(12.0).color(theme::MUTED)));
                             let cur = self.config.port.baud_rate;
-                            let combo_w = full_w - 56.0;
-                            // 预留标签 48 + 两处水平间距 + 下拉按钮 24，避免整行把卡片撑宽
-                            let edit_w = (full_w - 86.0).max(40.0);
-                            let resp = ui.add_sized(
-                                [edit_w, 22.0],
-                                egui::TextEdit::singleline(&mut self.baud_text)
-                                    .font(theme::font_mono(12.5))
-                                    .margin(Margin::symmetric(5, 3)),
-                            );
-                            let edit_id = resp.id;
-                            if resp.double_clicked() {
-                                resp.request_focus();
-                            }
-                            let try_commit = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                || (!resp.has_focus() && self.baud_text.trim() != cur.to_string());
-                            if try_commit {
-                                match self.baud_text.trim().parse::<u32>() {
-                                    Ok(n) if (300..=4_000_000).contains(&n) => {
-                                        if n != cur {
-                                            let mut ps = self.config.port.clone();
-                                            ps.baud_rate = n;
-                                            self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
+                            let box_w = (full_w - 56.0).max(80.0);
+                            egui::Frame::new()
+                                .fill(FIELD_BG)
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(Margin { left: 8, right: 0, top: 0, bottom: 0 })
+                                .show(ui, |ui| {
+                                    ui.set_width(box_w - 8.0);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        let edit_w = (box_w - 8.0 - 26.0).max(20.0);
+                                        let resp = ui.add_sized(
+                                            [edit_w, FIELD_H],
+                                            egui::TextEdit::singleline(&mut self.baud_text)
+                                                .frame(false)
+                                                .margin(Margin::symmetric(0, 0))
+                                                .vertical_align(Align::Center)
+                                                .font(theme::font_mono(12.5)),
+                                        );
+                                        let edit_id = resp.id;
+                                        if resp.double_clicked() {
+                                            resp.request_focus();
                                         }
-                                        self.baud_text = n.to_string();
-                                    }
-                                    _ => {
-                                        self.baud_text = cur.to_string();
-                                        self.toast("波特率须在 300 ~ 4000000 之间");
-                                    }
-                                }
-                            }
-                            let arrow = egui::Button::new("")
-                                .frame(false)
-                                .min_size(egui::vec2(24.0, 22.0));
-                            let arrow_resp = egui::menu::menu_custom_button(ui, arrow, |ui| {
-                                ui.set_min_width(combo_w);
-                                let mut rates = self.baud_rates.clone();
-                                if !rates.contains(&cur) {
-                                    rates.push(cur);
-                                    rates.sort_unstable();
-                                }
-                                for r in rates {
-                                    if ui.selectable_label(cur == r, r.to_string()).clicked() {
-                                        let mut ps = self.config.port.clone();
-                                        ps.baud_rate = r;
-                                        self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
-                                        self.baud_text = r.to_string();
-                                    }
-                                }
-                                ui.separator();
-                                if ui.selectable_label(false, "自定义…").clicked() {
-                                    self.baud_text = cur.to_string();
-                                    ui.memory_mut(|m| m.request_focus(edit_id));
-                                }
-                            });
-                            let ar = arrow_resp.response.rect;
-                            ui.painter().add(Shape::convex_polygon(
-                                vec![
-                                    egui::pos2(ar.center().x - 4.0, ar.center().y - 1.0),
-                                    egui::pos2(ar.center().x + 4.0, ar.center().y - 1.0),
-                                    egui::pos2(ar.center().x, ar.center().y + 3.0),
-                                ],
-                                theme::MUTED,
-                                Stroke::NONE,
-                            ));
+                                        let try_commit = (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                                            || (!resp.has_focus() && self.baud_text.trim() != cur.to_string());
+                                        if try_commit {
+                                            match self.baud_text.trim().parse::<u32>() {
+                                                Ok(n) if (300..=4_000_000).contains(&n) => {
+                                                    if n != cur {
+                                                        let mut ps = self.config.port.clone();
+                                                        ps.baud_rate = n;
+                                                        self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
+                                                    }
+                                                    self.baud_text = n.to_string();
+                                                }
+                                                _ => {
+                                                    self.baud_text = cur.to_string();
+                                                    self.toast("波特率须在 300 ~ 4000000 之间");
+                                                }
+                                            }
+                                        }
+                                        let arrow_btn = egui::Button::new("")
+                                            .frame(false)
+                                            .min_size(egui::vec2(26.0, FIELD_H));
+                                        let arrow_resp = egui::menu::menu_custom_button(ui, arrow_btn, |ui| {
+                                            ui.set_min_width(box_w);
+                                            let mut rates = self.baud_rates.clone();
+                                            if !rates.contains(&cur) {
+                                                rates.push(cur);
+                                                rates.sort_unstable();
+                                            }
+                                            for r in rates {
+                                                if ui.selectable_label(cur == r, r.to_string()).clicked() {
+                                                    let mut ps = self.config.port.clone();
+                                                    ps.baud_rate = r;
+                                                    self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
+                                                    self.baud_text = r.to_string();
+                                                }
+                                            }
+                                            ui.separator();
+                                            if ui.selectable_label(false, "自定义…").clicked() {
+                                                self.baud_text = cur.to_string();
+                                                ui.memory_mut(|m| m.request_focus(edit_id));
+                                            }
+                                        });
+                                        let ar = arrow_resp.response.rect;
+                                        if arrow_resp.response.hovered() {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                        }
+                                        ui.painter().add(Shape::convex_polygon(
+                                            vec![
+                                                egui::pos2(ar.center().x - 4.5, ar.center().y - 1.5),
+                                                egui::pos2(ar.center().x + 4.5, ar.center().y - 1.5),
+                                                egui::pos2(ar.center().x, ar.center().y + 3.5),
+                                            ],
+                                            theme::TEXT,
+                                            Stroke::NONE,
+                                        ));
+                                    });
+                                });
                         });
 
                         // 打开/关闭串口
