@@ -574,31 +574,49 @@ impl GetLogApp {
                 ui.add_space(12.0);
                 theme::section_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new("开源地址").size(11.5).strong().color(theme::MUTED));
-                        let link = "https://github.com/Joeyli08/GetLog";
-                        let galley = ui.painter().layout_no_wrap(
-                            link.to_string(),
-                            egui::FontId::proportional(12.0),
-                            theme::PRIMARY_DARK,
-                        );
-                        let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
-                        ui.painter().galley(rect.min, galley, theme::PRIMARY_DARK);
-                        ui.painter().line_segment(
-                            [
-                                egui::pos2(rect.left(), rect.bottom() + 1.5),
-                                egui::pos2(rect.right(), rect.bottom() + 1.5),
-                            ],
-                            Stroke::new(1.0_f32, theme::PRIMARY_DARK),
-                        );
-                        let resp = resp
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("点击在浏览器中打开开源仓库");
-                        if resp.clicked() {
-                            open_external_url(link);
-                        }
-                    });
+                    let link = "https://github.com/Joeyli08/GetLog";
+                    let label_galley = ui.painter().layout_no_wrap(
+                        "开源地址".to_string(),
+                        egui::FontId::proportional(11.5),
+                        theme::MUTED,
+                    );
+                    let link_galley = ui.painter().layout_no_wrap(
+                        link.to_string(),
+                        egui::FontId::proportional(12.0),
+                        theme::PRIMARY_DARK,
+                    );
+                    let gap = 6.0;
+                    let label_size = label_galley.size();
+                    let link_size = link_galley.size();
+                    let row_w = label_size.x + gap + link_size.x;
+                    let row_h = link_size.y.max(22.0);
+                    let (area, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), Sense::hover());
+                    let start_x = area.center().x - row_w / 2.0;
+                    ui.painter().galley(
+                        egui::pos2(start_x, area.center().y - label_size.y / 2.0),
+                        label_galley,
+                        theme::MUTED,
+                    );
+                    let link_pos = egui::pos2(
+                        start_x + label_size.x + gap,
+                        area.center().y - link_size.y / 2.0,
+                    );
+                    let rect = egui::Rect::from_min_size(link_pos, link_size);
+                    let resp = ui.interact(rect, ui.id().with("about_open_source_link"), Sense::click());
+                    ui.painter().galley(link_pos, link_galley, theme::PRIMARY_DARK);
+                    ui.painter().line_segment(
+                        [
+                            egui::pos2(rect.left(), rect.bottom() + 1.5),
+                            egui::pos2(rect.right(), rect.bottom() + 1.5),
+                        ],
+                        Stroke::new(1.0_f32, theme::PRIMARY_DARK),
+                    );
+                    let resp = resp
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .on_hover_text("点击在浏览器中打开开源仓库");
+                    if resp.clicked() {
+                        open_external_url(link);
+                    }
                 });
                 ui.add_space(12.0);
                 ui.allocate_ui_with_layout(
