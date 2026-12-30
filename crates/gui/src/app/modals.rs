@@ -230,16 +230,18 @@ impl GetLogApp {
                         }
                     });
                 });
-                ui.add_space(8.0);
+                ui.add_space(10.0);
                 ui.scope(|ui| {
                     ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
-                    if ui
-                        .add(egui::Button::new(RichText::new("关于").size(12.0)).min_size(egui::vec2(0.0, 24.0)))
-                        .on_hover_text("查看 GetLog 版本与开源信息")
-                        .clicked()
-                    {
-                        do_about = true;
-                    }
+                    ui.vertical_centered(|ui| {
+                        if ui
+                            .add(egui::Button::new(RichText::new("关于").size(12.0)).min_size(egui::vec2(0.0, 24.0)))
+                            .on_hover_text("查看 GetLog 版本与开源信息")
+                            .clicked()
+                        {
+                            do_about = true;
+                        }
+                    });
                 });
 
                 if do_save {
@@ -519,7 +521,7 @@ impl GetLogApp {
                     );
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("基于 Rust + egui 构建的原生串口调试与日志记录工具，免安装、无依赖、开箱即用。")
+                        RichText::new("基于 Rust + egui 构建的原生串口调试与日志记录工具。")
                             .size(12.5)
                             .color(theme::MUTED),
                     );

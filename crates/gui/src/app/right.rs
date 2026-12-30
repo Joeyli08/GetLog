@@ -313,6 +313,7 @@ impl GetLogApp {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
             if ui.add(egui::Button::new(RichText::new("添加").size(12.0)).min_size(egui::vec2(0.0, 24.0))).clicked() {
                 self.preset_add = super::PresetAddDraft::default();
                 self.show_preset_add = true;
@@ -483,6 +484,7 @@ impl GetLogApp {
         // 底部按钮行：添加 / 导入 / 导出 + 开始或停止 + 清空
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
             if ui.add(egui::Button::new(RichText::new("添加").size(12.0)).min_size(egui::vec2(0.0, 24.0))).clicked() {
                 self.auto_add = super::AutoAddDraft::default();
                 self.show_auto_add = true;
@@ -633,6 +635,7 @@ impl GetLogApp {
 
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = egui::vec2(7.0, 4.0);
+            ui.spacing_mut().item_spacing.x = 8.0;
             if ui.add(egui::Button::new(RichText::new("添加").size(12.0)).min_size(egui::vec2(0.0, 24.0))).clicked() {
                 self.filter_edit = Some(FilterEdit {
                     index: None,

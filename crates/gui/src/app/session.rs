@@ -242,6 +242,8 @@ impl GetLogApp {
             return;
         }
         let show_extras = w >= 640.0;
+        // 统一标题栏行高，使未连接、统计卡片、文本/HEX、开关等控件中心线对齐
+        ui.spacing_mut().interact_size.y = 28.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new("当前会话").size(13.5).strong());
 
