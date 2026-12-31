@@ -332,10 +332,11 @@ impl GetLogApp {
                                 // 三个独立圆角框的高度分配（折叠后同样是一个圆角矩形）
                                 let rem = (ui.available_height() - 12.0).max(180.0);
                                 let weights = self.card_weights;
+                                let card_open = [self.acc_preset, self.acc_auto, self.acc_filter];
                                 let open_w = [
-                                    if self.acc_preset { weights[0] } else { 0.0 },
-                                    if self.acc_auto { weights[1] } else { 0.0 },
-                                    if self.acc_filter { weights[2] } else { 0.0 },
+                                    if card_open[0] { weights[0] } else { 0.0 },
+                                    if card_open[1] { weights[1] } else { 0.0 },
+                                    if card_open[2] { weights[2] } else { 0.0 },
                                 ];
                                 let total_w: f32 = open_w.iter().sum();
                                 let min_card = CARD_PAD + (HEADER_H - 4.0) + 20.0 + 30.0;
@@ -426,7 +427,8 @@ impl GetLogApp {
 
                                 // 三个区块之间留白处可上下拖动：只调整相邻两个展开区块的高度
                                 for i in 0..2 {
-                                    if !(open_w[i] > 0.0 && open_w[i + 1] > 0.0) {
+                                    // 是否可拖动只看是否展开，权重被拖到 0（最小高度）后仍可拖回
+                                    if !(card_open[i] && card_open[i + 1]) {
                                         continue;
                                     }
                                     let (a, b) = (card_rects[i], card_rects[i + 1]);
