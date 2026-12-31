@@ -288,13 +288,14 @@ impl SerialEngine {
             .ok_or_else(|| CoreError::PresetNotFound(id.into()))?
             .clone();
         drop(cfg);
-        // 固定指令点击即发，delay/delay_ms 参数仅为兼容导入格式保留，不再延时
+        // 固定指令点击即发，delay/delay_ms 参数仅为兼容导入格式保留，不再延时；
+        // 内容按原样发送，行尾始终跟随左侧「发送设置」的全局 \r\n 勾选
         send_inner(
             &self.inner,
             SendRequest {
                 data: preset.content,
                 format: Some(preset.format),
-                line_ending: preset.line_ending,
+                line_ending: None,
             },
         )
     }
@@ -374,7 +375,8 @@ impl SerialEngine {
             SendRequest {
                 data: item.content,
                 format: Some(item.format),
-                line_ending: item.line_ending,
+                // 内容按原样发送，行尾始终跟随全局 \r\n 勾选
+                line_ending: None,
             },
             false,
         )
@@ -1674,7 +1676,8 @@ fn start_auto_send_inner(inner: &Arc<EngineInner>) -> Result<AutoSendStatus> {
                     let req = SendRequest {
                         data: item.content.clone(),
                         format: Some(item.format),
-                        line_ending: item.line_ending,
+                        // 内容按原样发送，行尾始终跟随全局 \r\n 勾选
+                        line_ending: None,
                     };
                     match send_inner_opts(&thread_inner, req, false) {
                         Ok(_) => {
