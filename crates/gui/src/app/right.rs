@@ -1039,8 +1039,8 @@ fn preset_row_ui(
         let r = row.response.rect;
         ui.painter().hline(
             r.x_range(),
-            r.top() + 0.5,
-            Stroke::new(1.0_f32, theme::LINE),
+            r.top().round() + 0.5,
+            Stroke::new(1.0_f32, theme::LIST_DIVIDER),
         );
     }
     act
@@ -1182,8 +1182,8 @@ fn auto_row_ui(
         let r = row.response.rect;
         ui.painter().hline(
             r.x_range(),
-            r.top() + 0.5,
-            Stroke::new(1.0_f32, theme::LINE),
+            r.top().round() + 0.5,
+            Stroke::new(1.0_f32, theme::LIST_DIVIDER),
         );
     }
     act
@@ -1273,8 +1273,8 @@ fn filter_row_ui(
         let r = row.response.rect;
         ui.painter().hline(
             r.x_range(),
-            r.top() + 0.5,
-            Stroke::new(1.0_f32, theme::LINE),
+            r.top().round() + 0.5,
+            Stroke::new(1.0_f32, theme::LIST_DIVIDER),
         );
     }
     act

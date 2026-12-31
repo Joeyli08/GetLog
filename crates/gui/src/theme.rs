@@ -161,17 +161,17 @@ pub fn install_style(ctx: &egui::Context) {
     ctx.set_style(style);
 }
 
-/// 列表里的紧凑条目卡片（固定指令 / 自动发送 / 过滤器共用，单个条目单独一条圆角框）
+/// 列表容器（固定指令 / 自动发送 / 过滤器共用一个圆角矩形，内部各行以分割线分隔）
 pub fn item_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_rgba_premultiplied(0xFF, 0xFF, 0xFF, 0xC8))
-        .stroke(Stroke::new(
-            1.0_f32,
-            Color32::from_rgba_premultiplied(0xB7, 0xCC, 0xE4, 0xE0),
-        ))
-        .corner_radius(CornerRadius::same(9))
+        .fill(Color32::from_rgba_premultiplied(0xFF, 0xFF, 0xFF, 0xE6))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(0xA9, 0xBF, 0xD6)))
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(6, 4))
 }
+
+/// 列表内行与行之间的分割线
+pub const LIST_DIVIDER: Color32 = Color32::from_rgb(0xA9, 0xBF, 0xD6);
 
 /// 设置页输入框样式（与编码、时间戳下拉框保持一致的白底细边框圆角风格）
 pub fn field_frame() -> egui::Frame {
