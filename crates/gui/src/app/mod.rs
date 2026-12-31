@@ -15,9 +15,9 @@ use std::time::{Duration, Instant};
 use chrono::Local;
 use egui::{Align, Color32, Layout, RichText, Stroke};
 use getlog_core::autosend::{AutoSendItem, AutoSendStatus};
-use getlog_core::config::HighlightRule;
-use getlog_core::config::{AppConfig, ConfigPatch};
+use getlog_core::config::{AppConfig, ConfigPatch, HighlightRule, UiConfig};
 use getlog_core::engine::SerialEngine;
+pub use getlog_core::models::AnaDock;
 use getlog_core::models::{
     ConnectionStatus, Direction, EngineEvent, LogFrame, LogSplitMode, LogStatus, PortInfo,
 };
@@ -43,16 +43,6 @@ pub(crate) const MIN_CENTER_WIDTH: f32 = 104.0;
 pub(crate) const HEADER_ROW_H: f32 = 28.0;
 /// 标题栏内圆角框/按钮的视觉高度（在行高内垂直居中）
 pub(crate) const HEADER_BOX_H: f32 = 24.0;
-
-/// 日志分析框的停靠位置
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AnaDock {
-    Top,
-    #[default]
-    Bottom,
-    Left,
-    Right,
-}
 
 /// 导入内容类型（设置 / 过滤规则 / 自动发送列表 / 固定指令）
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -212,6 +202,9 @@ pub struct GetLogApp {
     pub preset_name_w: f32,
     pub auto_name_w: f32,
     pub filter_name_w: f32,
+    /// 界面布局偏好待保存快照与防抖时间
+    pending_ui: Option<UiConfig>,
+    ui_dirty_at: Option<Instant>,
 
     pub send_text: String,
     pub clear_before_send: bool,
@@ -506,6 +499,7 @@ impl GetLogApp {
         let ana_frames = frames.iter().filter(|f| is_ana(f)).cloned().collect();
         let auto_status = engine.auto_send_status();
         let selected_port = config.port.name.clone();
+        let ui = config.ui.clone();
         let settings = SettingsDraft::from_config(&config);
         let auto_draft = config
             .auto_send
@@ -541,26 +535,28 @@ impl GetLogApp {
             reload_gen: 0,
             reloading: false,
             reload_buffer: VecDeque::new(),
-            left_collapsed: false,
-            right_collapsed: false,
-            left_width: LEFT_DEFAULT_WIDTH,
-            right_width: RIGHT_DEFAULT_WIDTH,
+            left_collapsed: ui.left_collapsed,
+            right_collapsed: ui.right_collapsed,
+            left_width: ui.left_width.clamp(LEFT_MIN_WIDTH, 800.0),
+            right_width: ui.right_width.clamp(RIGHT_MIN_WIDTH, 1200.0),
             show_left_panel: true,
             show_right_panel: true,
             left_handle_rect: None,
-            ana_collapsed: false,
-            ana_dock: AnaDock::Bottom,
-            session_split: 0.58,
-            session_split_x: 0.58,
-            acc_preset: true,
-            acc_auto: true,
-            acc_filter: true,
-            card_weights: CARD_WEIGHTS_DEFAULT,
-            preset_name_w: 70.0,
-            auto_name_w: 60.0,
-            filter_name_w: 78.0,
+            ana_collapsed: ui.ana_collapsed,
+            ana_dock: ui.ana_dock,
+            session_split: ui.session_split.clamp(0.05, 0.95),
+            session_split_x: ui.session_split_x.clamp(0.05, 0.95),
+            acc_preset: ui.acc_preset,
+            acc_auto: ui.acc_auto,
+            acc_filter: ui.acc_filter,
+            card_weights: ui.card_weights,
+            preset_name_w: ui.preset_name_w.max(24.0),
+            auto_name_w: ui.auto_name_w.max(24.0),
+            filter_name_w: ui.filter_name_w.max(24.0),
+            pending_ui: None,
+            ui_dirty_at: None,
             send_text: String::new(),
-            clear_before_send: false,
+            clear_before_send: ui.clear_before_send,
             send_history,
             history_cursor: None,
             history_draft: String::new(),
@@ -655,6 +651,7 @@ impl GetLogApp {
             return;
         }
         let reload = render_relevant_changed(&self.config, &cfg);
+        let ui_changed = self.config.ui != cfg.ui;
         self.settings = SettingsDraft::from_config(&cfg);
         if self.send_history
             != cfg
@@ -667,9 +664,99 @@ impl GetLogApp {
             self.send_history = cfg.send_history.iter().take(20).cloned().collect();
         }
         self.config = cfg;
+        if ui_changed {
+            let ui = self.config.ui.clone();
+            self.apply_ui_config(&ui);
+        }
         self.sync_drafts();
         if reload {
             self.reload_frames();
+        }
+    }
+
+    /// 把 config 中的界面布局偏好应用到当前窗口状态
+    fn apply_ui_config(&mut self, ui: &UiConfig) {
+        self.left_collapsed = ui.left_collapsed;
+        self.right_collapsed = ui.right_collapsed;
+        self.left_width = ui.left_width.clamp(LEFT_MIN_WIDTH, 800.0);
+        self.right_width = ui.right_width.clamp(RIGHT_MIN_WIDTH, 1200.0);
+        self.ana_collapsed = ui.ana_collapsed;
+        self.ana_dock = ui.ana_dock;
+        self.session_split = ui.session_split.clamp(0.05, 0.95);
+        self.session_split_x = ui.session_split_x.clamp(0.05, 0.95);
+        self.acc_preset = ui.acc_preset;
+        self.acc_auto = ui.acc_auto;
+        self.acc_filter = ui.acc_filter;
+        self.card_weights = ui.card_weights;
+        self.preset_name_w = ui.preset_name_w.max(24.0);
+        self.auto_name_w = ui.auto_name_w.max(24.0);
+        self.filter_name_w = ui.filter_name_w.max(24.0);
+        self.clear_before_send = ui.clear_before_send;
+    }
+
+    fn current_ui_config(&self, window_w: f32, window_h: f32) -> UiConfig {
+        let valid_window = window_w >= 260.0 && window_h >= 240.0;
+        UiConfig {
+            left_width: self.left_width,
+            right_width: self.right_width,
+            left_collapsed: self.left_collapsed,
+            right_collapsed: self.right_collapsed,
+            ana_collapsed: self.ana_collapsed,
+            ana_dock: self.ana_dock,
+            session_split: self.session_split,
+            session_split_x: self.session_split_x,
+            acc_preset: self.acc_preset,
+            acc_auto: self.acc_auto,
+            acc_filter: self.acc_filter,
+            card_weights: self.card_weights,
+            preset_name_w: self.preset_name_w,
+            auto_name_w: self.auto_name_w,
+            filter_name_w: self.filter_name_w,
+            clear_before_send: self.clear_before_send,
+            window_width: if valid_window {
+                window_w
+            } else {
+                self.config.ui.window_width
+            },
+            window_height: if valid_window {
+                window_h
+            } else {
+                self.config.ui.window_height
+            },
+        }
+    }
+
+    /// 监听布局/窗口尺寸变化，防抖写回 config/config.json，实现多机迁移
+    fn sync_ui_config(&mut self, ctx: &egui::Context) {
+        let size = ctx.screen_rect().size();
+        let current = self.current_ui_config(size.x, size.y);
+        if current == self.config.ui {
+            self.pending_ui = None;
+            self.ui_dirty_at = None;
+            return;
+        }
+        self.pending_ui = Some(current);
+        let due = self
+            .ui_dirty_at
+            .map(|t| t.elapsed() >= Duration::from_millis(450))
+            .unwrap_or(false);
+        if due {
+            self.flush_ui_config();
+        } else if self.ui_dirty_at.is_none() {
+            self.ui_dirty_at = Some(Instant::now());
+        }
+    }
+
+    /// 立即把待保存的界面布局写入配置
+    fn flush_ui_config(&mut self) {
+        let Some(ui) = self.pending_ui.take() else {
+            self.ui_dirty_at = None;
+            return;
+        };
+        self.ui_dirty_at = None;
+        match self.engine.update_ui_config(ui.clone()) {
+            Ok(()) => self.config.ui = ui,
+            Err(e) => eprintln!("保存界面布局失败：{}", e),
         }
     }
 
@@ -1425,7 +1512,7 @@ impl GetLogApp {
                     .as_ref()
                     .and_then(|p| std::path::Path::new(p).parent().map(|d| d.to_path_buf()))
                     .filter(|d| !d.as_os_str().is_empty())
-                    .unwrap_or_else(|| self.config.log.dir.clone());
+                    .unwrap_or_else(|| getlog_core::config::resolve_log_dir(&self.config.log.dir));
                 self.open_dir(dir, "日志目录");
             }
             TopAction::OpenTempDir => {
@@ -1499,11 +1586,7 @@ impl GetLogApp {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| "recording".into());
-        let default_dir = if self.config.log.dir.as_os_str().is_empty() {
-            getlog_core::config::portable_log_dir()
-        } else {
-            self.config.log.dir.clone()
-        };
+        let default_dir = getlog_core::config::resolve_log_dir(&self.config.log.dir);
         self.rename_from = from;
         self.rename_draft = RenameDraft {
             name: stem,
@@ -1547,6 +1630,7 @@ impl GetLogApp {
                     highlights: Some(cfg.highlights.clone()),
                     log: Some(cfg.log.clone()),
                     send: Some(cfg.send.clone()),
+                    ui: Some(cfg.ui.clone()),
                     auto_send: Some(cfg.auto_send.clone()),
                     preset_raw: Some(cfg.preset_raw.clone()),
                     auto_raw: Some(cfg.auto_raw.clone()),
@@ -1847,6 +1931,12 @@ impl eframe::App for GetLogApp {
         egui::Rgba::from(theme::BG).to_array()
     }
 
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(ui) = self.pending_ui.take() {
+            let _ = self.engine.update_ui_config(ui);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if self.repaint.is_none() {
             self.repaint = Some(ctx.clone());
@@ -1864,6 +1954,7 @@ impl eframe::App for GetLogApp {
         self.ui_left_resize(ctx);
         self.ui_modals(ctx);
         self.ui_toast(ctx);
+        self.sync_ui_config(ctx);
 
         // 空闲时不固定高频重绘：事件到达会主动唤醒界面，这里只保留必要的低频刷新
         let mut wait = Duration::from_millis(1000);
@@ -1874,6 +1965,7 @@ impl eframe::App for GetLogApp {
             || self.auto_dirty_at.is_some()
             || self.filter_dirty_at.is_some()
             || self.preset_dirty_at.is_some()
+            || self.ui_dirty_at.is_some()
         {
             wait = wait.min(Duration::from_millis(100));
         }

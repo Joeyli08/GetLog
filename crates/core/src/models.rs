@@ -296,6 +296,16 @@ pub enum LogSplitMode {
     Time,
 }
 
+/// 日志分析框的停靠位置
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AnaDock {
+    Top,
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
 /// 高亮命中区间，同时给出字符索引与 UTF-16 索引，方便 Rust 与 JS 前端直接使用
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HighlightSpan {

@@ -104,7 +104,7 @@ impl GetLogApp {
                 // 日志文件保存地址：独立圆角分组框
                 theme::section_frame().show(ui, |ui| {
                     ui.set_width(502.0);
-                    ui.label(RichText::new("日志文件保存地址（Windows 默认 D:\\LOG，后缀 .log）").size(11.5).strong().color(theme::MUTED));
+                    ui.label(RichText::new("日志文件保存地址（默认 log，即 exe 同目录下的 log 文件夹；可填绝对路径）").size(11.5).strong().color(theme::MUTED));
                     ui.add_space(4.0);
                     let row_w = ui.available_width();
                     exact_cell(
@@ -341,8 +341,13 @@ impl GetLogApp {
                         ..self.config.display.clone()
                     };
                     let pattern = self.settings.log_pattern.trim();
+                    let dir_text = self.settings.log_dir.trim();
                     let log = LogConfig {
-                        dir: PathBuf::from(self.settings.log_dir.trim()),
+                        dir: PathBuf::from(if dir_text.is_empty() {
+                            getlog_core::config::DEFAULT_LOG_DIR_NAME
+                        } else {
+                            dir_text
+                        }),
                         filename_pattern: if pattern.is_empty() {
                             self.config.log.filename_pattern.clone()
                         } else {

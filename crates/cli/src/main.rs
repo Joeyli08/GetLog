@@ -187,7 +187,10 @@ async fn run(cli: Cli, command: Commands) -> Result<(), Box<dyn std::error::Erro
             let engine = SerialEngine::new(cli.config)?;
             println!("配置目录 : {}", portable_config_dir().display());
             println!("配置文件 : {}", engine.config_path().display());
-            println!("默认日志 : {}", engine.config().log.dir.display());
+            println!(
+                "默认日志 : {}",
+                getlog_core::config::resolve_log_dir(&engine.config().log.dir).display()
+            );
             println!("波特率列表: {:?}", engine.standard_baud_rates());
             println!("可用串口 : {}", engine.list_ports().len());
             let mut rx = engine.subscribe();

@@ -15,8 +15,9 @@ use crate::autosend::{
 };
 use crate::codec::{append_line_ending, decode_bytes, encode_text, format_hex, parse_hex};
 use crate::config::{
-    default_config_path, is_writable_dir, legacy_config_paths, portable_log_dir, portable_temp_dir,
-    AppConfig, ConfigPatch, DisplayConfig,
+    default_config_path, is_writable_dir, legacy_config_paths, migrate_log_dir, portable_log_dir,
+    portable_temp_dir, resolve_log_dir, AppConfig, ConfigPatch, DisplayConfig, UiConfig,
+    DEFAULT_LOG_DIR_NAME,
 };
 use crate::error::{CoreError, Result};
 use crate::filter::FilterMatcher;
@@ -160,20 +161,32 @@ impl SerialEngine {
                 }
             }
         }
+        let legacy_log_dir = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| {
+                v.get("log")
+                    .and_then(|l| l.get("dir"))
+                    .and_then(|d| d.as_str())
+                    .map(|s| migrate_log_dir(std::path::Path::new(s)))
+            })
+            .unwrap_or(false);
         let mut cfg = AppConfig::load_or_default(&path);
-        if cfg.log.dir.as_os_str().is_empty() {
-            cfg.log.dir = portable_log_dir();
+        let migrated_log_dir = migrate_log_dir(&cfg.log.dir) || legacy_log_dir;
+        if migrate_log_dir(&cfg.log.dir) {
+            cfg.log.dir = PathBuf::from(DEFAULT_LOG_DIR_NAME);
         }
-        // 目录不可写时自动回退到软件自带 temp/
-        if !is_writable_dir(&cfg.log.dir) {
+        // 解析实际目录（默认 log 为 exe 同目录下的 log/，不存在则自动创建）
+        let resolved_log_dir = resolve_log_dir(&cfg.log.dir);
+        if !is_writable_dir(&resolved_log_dir) {
             cfg.log.dir = portable_temp_dir();
         }
         cfg.log.enabled = true;
         cfg.log.auto_start_on_connect = true;
-        let _ = std::fs::create_dir_all(&cfg.log.dir);
-        let _ = std::fs::create_dir_all(&portable_temp_dir());
-        // 首次运行即生成 config/config.json，便于直接拷贝迁移设置
-        if !path.exists() {
+        let _ = std::fs::create_dir_all(resolve_log_dir(&cfg.log.dir));
+        let _ = std::fs::create_dir_all(portable_temp_dir());
+        // 首次运行（或从旧默认 D:\LOG 迁移）时写回配置，便于直接拷贝迁移设置
+        if !path.exists() || migrated_log_dir {
             let _ = cfg.save(&path);
         }
         let (event_tx, _) = broadcast::channel(1024);
@@ -263,6 +276,16 @@ impl SerialEngine {
     pub fn reconnect(&self) -> Result<ConnectionStatus> {
         let settings = self.inner.config.read().unwrap().port.clone();
         connect_inner(&self.inner, Some(settings))
+    }
+
+    /// 仅保存界面布局偏好（栏宽、折叠状态、列宽、窗口尺寸等），不触发重渲染与配置事件
+    pub fn update_ui_config(&self, ui: UiConfig) -> Result<()> {
+        let mut cfg = self.inner.config.write().unwrap();
+        if cfg.ui == ui {
+            return Ok(());
+        }
+        cfg.ui = ui;
+        self.inner.save_config_locked(&cfg)
     }
 
     pub fn update_config(&self, patch: ConfigPatch) -> Result<AppConfig> {
@@ -1788,12 +1811,12 @@ fn start_logging_inner(inner: &EngineInner, dir_override: Option<PathBuf>) -> Re
     let mut log_cfg = cfg.log.clone();
     drop(cfg);
 
-    // D 盘等目录无权限时自动回退到软件自带 temp/，不丢数据
+    // 目录无权限时自动回退到软件自带 temp/，不丢数据
     let mut writer = match LogWriter::open(&log_cfg, &port_name) {
         Ok(w) => w,
         Err(e) => {
             let temp = portable_temp_dir();
-            if temp == log_cfg.dir {
+            if temp == resolve_log_dir(&log_cfg.dir) {
                 return Err(e);
             }
             log_cfg.dir = temp;
@@ -1952,6 +1975,9 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     if let Some(s) = patch.send {
         cfg.send = s;
     }
+    if let Some(u) = patch.ui {
+        cfg.ui = u;
+    }
     if let Some(a) = patch.auto_send {
         cfg.auto_send = a;
     }
@@ -1961,10 +1987,10 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     if let Some(r) = patch.auto_raw {
         cfg.auto_raw = r;
     }
-    // 仅在目录为空或用户确实更换了目录时才做可写探测，避免每次保存配置都创建/删除探针文件
-    if cfg.log.dir.as_os_str().is_empty()
-        || (cfg.log.dir != old_log.dir && !is_writable_dir(&cfg.log.dir))
-    {
+    // 目录为空时回到默认 log（exe 同目录）；仅在用户更换目录时做可写探测
+    if cfg.log.dir.as_os_str().is_empty() {
+        cfg.log.dir = PathBuf::from(DEFAULT_LOG_DIR_NAME);
+    } else if cfg.log.dir != old_log.dir && !is_writable_dir(&resolve_log_dir(&cfg.log.dir)) {
         cfg.log.dir = portable_log_dir();
     }
     cfg.log.enabled = true;
@@ -1983,7 +2009,7 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
         );
     }
     // 用户修改保存目录后立即创建，无需等到开始录制
-    let _ = std::fs::create_dir_all(&new_cfg.log.dir);
+    let _ = std::fs::create_dir_all(resolve_log_dir(&new_cfg.log.dir));
 
     // 只有影响渲染/日志的字段变化时才重建过滤与高亮匹配器（重新编译正则）
     let cache = if render_inputs_equal(&old_cfg, &new_cfg) {

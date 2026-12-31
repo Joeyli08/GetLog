@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::autosend::AutoSendConfig;
 use crate::models::{
-    DisplayMode, FilterMode, FrameMode, LineEnding, LogFormat, LogSplitMode, NewlineMode,
+    AnaDock, DisplayMode, FilterMode, FrameMode, LineEnding, LogFormat, LogSplitMode, NewlineMode,
     PortSettings, SendFormat, TextEncoding, TimestampFormat,
 };
 use crate::preset::PresetCommand;
@@ -121,8 +121,9 @@ impl Default for HighlightRule {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogConfig {
     pub enabled: bool,
-    /// 保存目录（留空则使用默认目录：Windows 为 `D:\LOG`，其他平台为 exe 同目录 `logs/`，
-    /// 不可写时自动回退到 exe 同目录 `temp/`）
+    /// 保存目录。默认 `log`（相对路径，解析为 exe 同目录下的 `log/` 文件夹，不存在时自动新建）；
+    /// 填写绝对路径时按绝对路径保存。相对路径会跟随 exe 所在目录变化，
+    /// 因此把 config/config.json 拷贝到另一台电脑也能直接使用。
     pub dir: PathBuf,
     /// 文件名模板，支持 %Y %m %d %H %M %S %PORT
     pub filename_pattern: String,
@@ -158,7 +159,7 @@ impl Default for LogConfig {
     fn default() -> Self {
         Self {
             enabled: true,
-            dir: PathBuf::new(),
+            dir: PathBuf::from(DEFAULT_LOG_DIR_NAME),
             filename_pattern: "%PORT_%Y-%m-%d_%H-%M-%S.log".into(),
             timestamp_each_line: true,
             format: LogFormat::Text,
@@ -195,6 +196,55 @@ impl Default for SendConfig {
     }
 }
 
+/// 界面布局等偏好设置，同样保存在 config/config.json 中，随配置文件一起迁移。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub left_width: f32,
+    pub right_width: f32,
+    pub left_collapsed: bool,
+    pub right_collapsed: bool,
+    pub ana_collapsed: bool,
+    pub ana_dock: AnaDock,
+    pub session_split: f32,
+    pub session_split_x: f32,
+    pub acc_preset: bool,
+    pub acc_auto: bool,
+    pub acc_filter: bool,
+    pub card_weights: [f32; 3],
+    pub preset_name_w: f32,
+    pub auto_name_w: f32,
+    pub filter_name_w: f32,
+    pub clear_before_send: bool,
+    pub window_width: f32,
+    pub window_height: f32,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            left_width: 274.0,
+            right_width: 416.0,
+            left_collapsed: false,
+            right_collapsed: false,
+            ana_collapsed: false,
+            ana_dock: AnaDock::Bottom,
+            session_split: 0.58,
+            session_split_x: 0.58,
+            acc_preset: true,
+            acc_auto: true,
+            acc_filter: true,
+            card_weights: [2.75, 1.5, 1.5],
+            preset_name_w: 70.0,
+            auto_name_w: 60.0,
+            filter_name_w: 78.0,
+            clear_before_send: false,
+            window_width: 1500.0,
+            window_height: 930.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -204,6 +254,8 @@ pub struct AppConfig {
     pub highlights: Vec<HighlightRule>,
     pub log: LogConfig,
     pub send: SendConfig,
+    /// 界面布局偏好（栏宽、折叠状态、列宽、窗口尺寸等）
+    pub ui: UiConfig,
     /// 边栏常用命令（pinned=true 的项固定显示在边栏）
     pub presets: Vec<PresetCommand>,
     /// 自动发送列表（支持 send_list.json 导入导出）
@@ -248,6 +300,7 @@ impl Default for AppConfig {
             ],
             log: LogConfig::default(),
             send: SendConfig::default(),
+            ui: UiConfig::default(),
             presets: Vec::new(),
             auto_send: AutoSendConfig::default(),
             send_history: Vec::new(),
@@ -309,30 +362,62 @@ pub fn portable_temp_dir() -> PathBuf {
     fallback
 }
 
-/// 默认日志目录：
-/// - Windows：`D:\LOG`，不可写时回退到 software 目录 `temp/`
-/// - macOS / Linux：可执行文件同目录 `logs/`，不可写时回退到 `temp/`
+/// 默认日志目录名：exe 同目录下的 `log/` 文件夹
+pub const DEFAULT_LOG_DIR_NAME: &str = "log";
+
+/// 便携配置目录所在的可执行文件目录
+pub fn exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+/// 默认日志目录：可执行文件同目录下的 `log/` 文件夹，不存在时自动创建；
+/// 若该目录不可写，回退到软件自带 `temp/`。
 pub fn portable_log_dir() -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        let preferred = PathBuf::from(r"D:\LOG");
-        if is_writable_dir(&preferred) {
-            return preferred;
+    if let Some(parent) = exe_dir() {
+        let candidate = parent.join(DEFAULT_LOG_DIR_NAME);
+        if is_writable_dir(&candidate) {
+            return candidate;
         }
-        portable_temp_dir()
     }
-    #[cfg(not(target_os = "windows"))]
-    {
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                let candidate = parent.join("logs");
-                if is_writable_dir(&candidate) {
-                    return candidate;
-                }
+    portable_temp_dir()
+}
+
+/// 将配置里的日志目录解析为实际路径：
+/// - 空目录或相对路径（默认 `log`）：相对 exe 所在目录解析，随程序目录迁移；
+/// - 绝对路径：原样使用。
+pub fn resolve_log_dir(dir: &Path) -> PathBuf {
+    if dir.as_os_str().is_empty() {
+        return portable_log_dir();
+    }
+    if dir.is_relative() {
+        if let Some(base) = exe_dir() {
+            let candidate = base.join(dir);
+            if is_writable_dir(&candidate) {
+                return candidate;
             }
         }
-        portable_temp_dir()
+        return portable_log_dir();
     }
+    dir.to_path_buf()
+}
+
+/// 旧版本默认日志目录（Windows 为 `D:\LOG`，其他平台为 exe 同目录 `logs/`），
+/// 升级后自动迁移为新的默认目录 `log`；用户自定义的其他路径保持不变。
+pub fn migrate_log_dir(dir: &Path) -> bool {
+    let raw = dir.to_string_lossy();
+    let trimmed = raw.trim().trim_end_matches(['\\', '/']);
+    let is_legacy_windows =
+        trimmed.eq_ignore_ascii_case(r"D:\LOG") || trimmed.eq_ignore_ascii_case("D:/LOG");
+    let is_legacy_exe_logs = dir.is_absolute()
+        && exe_dir()
+            .map(|base| base.join("logs") == dir)
+            .unwrap_or(false);
+    if dir.as_os_str().is_empty() || is_legacy_windows || is_legacy_exe_logs {
+        return true;
+    }
+    false
 }
 
 pub(crate) fn is_writable_dir(path: &Path) -> bool {
@@ -418,8 +503,8 @@ impl AppConfig {
                         if cfg.port.timeout_ms == 0 {
                             cfg.port.timeout_ms = def.port.timeout_ms;
                         }
-                        if cfg.log.dir.as_os_str().is_empty() {
-                            cfg.log.dir = portable_log_dir();
+                        if migrate_log_dir(&cfg.log.dir) {
+                            cfg.log.dir = PathBuf::from(DEFAULT_LOG_DIR_NAME);
                         }
                         // 旧版默认模板迁移为「端口_年-月-日_时-分-秒.log」，如 COM7_2026-12-30_08-36-25.log
                         if cfg.log.filename_pattern == "GetLog_%Y%m%d_%H%M%S_%PORT.log" {
@@ -447,7 +532,7 @@ impl AppConfig {
 
     pub fn default_with_dirs() -> Self {
         let mut cfg = Self::default();
-        cfg.log.dir = portable_log_dir();
+        cfg.log.dir = PathBuf::from(DEFAULT_LOG_DIR_NAME);
         cfg
     }
 
@@ -574,6 +659,7 @@ pub struct ConfigPatch {
     pub highlights: Option<Vec<HighlightRule>>,
     pub log: Option<LogConfig>,
     pub send: Option<SendConfig>,
+    pub ui: Option<UiConfig>,
     pub auto_send: Option<AutoSendConfig>,
     pub preset_raw: Option<Option<RawDoc>>,
     pub auto_raw: Option<Option<RawDoc>>,
@@ -662,6 +748,58 @@ mod tests {
         // 强制新建窗口跳过槽位 0
         let forced = acquire_gui_instance_in(&dir, true);
         assert!(forced.slot >= 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_log_dir_is_relative_log_folder_and_legacy_d_migrates() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.log.dir, PathBuf::from("log"));
+        assert!(migrate_log_dir(Path::new(r"D:\LOG")));
+        assert!(migrate_log_dir(Path::new("")));
+        assert!(!migrate_log_dir(Path::new("log")));
+        assert!(!migrate_log_dir(Path::new(r"E:\custom-logs")));
+    }
+
+    #[test]
+    fn legacy_d_log_config_is_migrated_on_load() {
+        let dir = unique_dir("dlog");
+        let path = dir.join("config.json");
+        let mut cfg = AppConfig::default();
+        cfg.log.dir = PathBuf::from(r"D:\LOG");
+        cfg.save(&path).unwrap();
+
+        let loaded = AppConfig::load_or_default(&path);
+        assert_eq!(loaded.log.dir, PathBuf::from("log"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_config_roundtrips_through_config_file() {
+        let dir = unique_dir("ui");
+        let path = dir.join("config.json");
+        let mut cfg = AppConfig::default();
+        cfg.ui.card_weights = [1.0, 2.0, 3.0];
+        cfg.ui.preset_name_w = 123.0;
+        cfg.ui.window_width = 1280.0;
+        cfg.ui.ana_dock = AnaDock::Left;
+        cfg.save(&path).unwrap();
+
+        let loaded = AppConfig::load_or_default(&path);
+        assert_eq!(loaded.ui, cfg.ui);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_config_without_ui_gets_defaults() {
+        let dir = unique_dir("noui");
+        let path = dir.join("config.json");
+        let mut value = serde_json::to_value(AppConfig::default()).unwrap();
+        value.as_object_mut().unwrap().remove("ui");
+        std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+
+        let loaded = AppConfig::load_or_default(&path);
+        assert_eq!(loaded.ui, UiConfig::default());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

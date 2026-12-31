@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Duration as ChronoDuration, Local};
 
-use crate::config::{portable_log_dir, LogConfig};
+use crate::config::{resolve_log_dir, LogConfig};
 use crate::error::{CoreError, Result};
 use crate::models::{LogFormat, LogFrame, LogSplitMode, LogStatus};
 
@@ -45,11 +45,7 @@ impl LogWriter {
     /// 以指定前缀打开一个全新的日志文件（同名已存在时自动加序号，不覆盖旧文件）。
     /// 录制使用 `REC_` 前缀，确保与串口自动日志完全分开。
     pub fn open_with_prefix(config: &LogConfig, port_name: &str, prefix: &str) -> Result<Self> {
-        let dir = if config.dir.as_os_str().is_empty() {
-            portable_log_dir()
-        } else {
-            config.dir.clone()
-        };
+        let dir = resolve_log_dir(&config.dir);
         std::fs::create_dir_all(&dir)?;
 
         let now = Local::now();
@@ -243,11 +239,7 @@ pub fn empty_status(config: &LogConfig) -> LogStatus {
         file_path: None,
         bytes_written: 0,
         frames_written: 0,
-        dir: if config.dir.as_os_str().is_empty() {
-            portable_log_dir().to_string_lossy().into_owned()
-        } else {
-            config.dir.to_string_lossy().into_owned()
-        },
+        dir: resolve_log_dir(&config.dir).to_string_lossy().into_owned(),
     }
 }
 
