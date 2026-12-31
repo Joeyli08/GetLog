@@ -8,7 +8,8 @@ use getlog_core::autosend::AutoSendItem;
 
 use super::{
     AutoAddDraft, AutoEdit, FilterDraft, FilterEdit, GetLogApp, PresetAddDraft, PresetEdit,
-    CARD_WEIGHTS_DEFAULT, PANEL_GAP, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, WINDOW_PAD,
+    CARD_WEIGHTS_DEFAULT, MIN_NAME_COL_W, PANEL_GAP, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH,
+    WINDOW_PAD,
 };
 use crate::theme;
 
@@ -103,6 +104,7 @@ fn inline_field(
 ) -> bool {
     let focused = ui.memory(|m| m.has_focus(id));
     let hint_text = RichText::new(hint).color(theme::OUTLINE).font(font.clone());
+    let side_margin = if width < 16.0 { 1 } else { 4 };
     ui.allocate_ui_with_layout(
         egui::vec2(width, 24.0),
         Layout::left_to_right(Align::Center),
@@ -112,11 +114,11 @@ fn inline_field(
                     .id(id)
                     .hint_text(hint_text)
                     .frame(focused)
-                    .desired_width((width - 8.0).max(16.0))
+                    .desired_width((width - (side_margin * 2) as f32).max(1.0))
                     .clip_text(true)
                     .font(font)
                     .vertical_align(Align::Center)
-                    .margin(Margin::symmetric(4, 3)),
+                    .margin(Margin::symmetric(side_margin, 3)),
             )
         },
     )
@@ -430,10 +432,13 @@ impl GetLogApp {
                                     .response
                                     .rect;
 
-                                // 三个区块之间留白处可上下拖动：只调整相邻两个展开区块的高度
+                                // 三个区块之间留白处可上下拖动：相邻只要有一个展开即可拖动
+                                let open_indices: Vec<usize> =
+                                    (0..3).filter(|&k| card_open[k]).collect();
                                 for i in 0..2 {
-                                    // 是否可拖动只看是否展开，权重被拖到 0（最小高度）后仍可拖回
-                                    if !(card_open[i] && card_open[i + 1]) {
+                                    // 两侧都折叠时不需要拖动；只有 1 个展开时已占满剩余空间
+                                    if !(card_open[i] || card_open[i + 1]) || open_indices.len() < 2
+                                    {
                                         continue;
                                     }
                                     let (a, b) = (card_rects[i], card_rects[i + 1]);
@@ -455,17 +460,41 @@ impl GetLogApp {
                                         )
                                         .on_hover_cursor(CursorIcon::ResizeVertical);
                                     if resp.dragged() {
-                                        let dy = resp.drag_delta().y;
-                                        // 以相邻两张卡片的最小高度为界限制本次拖动距离
-                                        let dy = dy.clamp(
-                                            min_card - hs[i],
-                                            (hs[i + 1] - min_card).max(min_card - hs[i]),
+                                        // 找到本次拖动实际要改变高度的两个展开区块：
+                                        // 与手柄相邻的展开区块，以及另一个展开区块（折叠区块保持标题高度不变）
+                                        let (adjust, other) = if card_open[i] && card_open[i + 1] {
+                                            (i, i + 1)
+                                        } else if card_open[i] {
+                                            (
+                                                i,
+                                                open_indices
+                                                    .iter()
+                                                    .copied()
+                                                    .find(|&k| k != i && k != i + 1)
+                                                    .unwrap(),
+                                            )
+                                        } else {
+                                            (
+                                                i + 1,
+                                                open_indices
+                                                    .iter()
+                                                    .copied()
+                                                    .find(|&k| k != i && k != i + 1)
+                                                    .unwrap(),
+                                            )
+                                        };
+                                        let h_adjust = card_rects[adjust].height();
+                                        let h_other = card_rects[other].height();
+                                        let sign = if adjust == i { 1.0 } else { -1.0 };
+                                        let delta = (resp.drag_delta().y * sign).clamp(
+                                            min_card - h_adjust,
+                                            (h_other - min_card).max(min_card - h_adjust),
                                         );
                                         if total_w > 0.0 && extra > 0.0 {
-                                            let d = dy * total_w / extra;
+                                            let d = delta * total_w / extra;
                                             let mut w = self.card_weights;
-                                            w[i] = (w[i] + d).max(0.0);
-                                            w[i + 1] = (w[i + 1] - d).max(0.0);
+                                            w[adjust] = (w[adjust] + d).max(0.0);
+                                            w[other] = (w[other] - d).max(0.0);
                                             self.card_weights = w;
                                         }
                                     }
@@ -1217,8 +1246,8 @@ fn preset_row_ui(
                 let row_w = ui.available_width();
                 let fmt_w = 24.0;
                 let rest = fmt_w + 38.0 + 18.0 + 22.0;
-                let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(42.0);
-                let name_w = (*name_pref).clamp(42.0, max_name);
+                let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(MIN_NAME_COL_W);
+                let name_w = (*name_pref).clamp(MIN_NAME_COL_W, max_name);
                 let content_w = (row_w - name_w - SPLIT_HANDLE_W - rest).max(32.0);
                 let name_id = ui.make_persistent_id(("preset_name", p.id.as_str()));
                 let content_id = ui.make_persistent_id(("preset_content", p.id.as_str()));
@@ -1240,7 +1269,7 @@ fn preset_row_ui(
                     ui,
                     ui.make_persistent_id(("preset_split", p.id.as_str())),
                     name_pref,
-                    42.0,
+                    MIN_NAME_COL_W,
                     max_name,
                     70.0,
                 ));
@@ -1350,8 +1379,8 @@ fn auto_row_ui(
                 let row_w = ui.available_width();
                 let interval_w = interval_cell_width(ui, it.interval_ms);
                 let rest = 148.0 + interval_w;
-                let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(34.0);
-                let name_w = (*name_pref).clamp(34.0, max_name);
+                let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(MIN_NAME_COL_W);
+                let name_w = (*name_pref).clamp(MIN_NAME_COL_W, max_name);
                 let content_w = (row_w - name_w - SPLIT_HANDLE_W - rest).max(32.0);
                 let name_id = ui.make_persistent_id(("auto_name", it.id.as_str()));
                 let content_id = ui.make_persistent_id(("auto_content", it.id.as_str()));
@@ -1373,7 +1402,7 @@ fn auto_row_ui(
                     ui,
                     ui.make_persistent_id(("auto_split", it.id.as_str())),
                     name_pref,
-                    34.0,
+                    MIN_NAME_COL_W,
                     max_name,
                     60.0,
                 ));
@@ -1475,8 +1504,9 @@ fn filter_row_ui(
                 }
                 // 行内固定留给勾选框、删除按钮与间距的宽度，避免窄栏时把卡片撑出边界
                 let row_w = ui.available_width();
-                let max_name = (row_w - 18.0 - SPLIT_HANDLE_W - 40.0 - 18.0 - 15.0).max(40.0);
-                let name_w = (*name_pref).clamp(40.0, max_name);
+                let max_name =
+                    (row_w - 18.0 - SPLIT_HANDLE_W - 40.0 - 18.0 - 15.0).max(MIN_NAME_COL_W);
+                let name_w = (*name_pref).clamp(MIN_NAME_COL_W, max_name);
                 let name_id = ui.make_persistent_id(("filter_name", r.id.as_str()));
                 if inline_field(
                     ui,
@@ -1493,7 +1523,7 @@ fn filter_row_ui(
                     ui,
                     ui.make_persistent_id(("filter_split", r.id.as_str())),
                     name_pref,
-                    40.0,
+                    MIN_NAME_COL_W,
                     max_name,
                     78.0,
                 ));
