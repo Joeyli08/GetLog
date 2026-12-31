@@ -190,6 +190,8 @@ pub struct GetLogApp {
     pub right_width: f32,
     /// 当前帧左栏是否实际显示（窗口过窄时自动让位给中栏）
     pub show_left_panel: bool,
+    /// 左栏与中栏之间拖拽调宽手柄的屏幕矩形（由左栏计算，结果在顶层覆盖层中处理）
+    pub left_handle_rect: Option<egui::Rect>,
     /// 当前帧右栏是否实际显示（窗口过窄时自动让位给中栏）
     pub show_right_panel: bool,
     /// 日志分析是否收起（收起后完全隐藏，当前会话占满中栏）
@@ -545,6 +547,7 @@ impl GetLogApp {
             right_width: RIGHT_DEFAULT_WIDTH,
             show_left_panel: true,
             show_right_panel: true,
+            left_handle_rect: None,
             ana_collapsed: false,
             ana_dock: AnaDock::Bottom,
             session_split: 0.58,
@@ -1858,6 +1861,7 @@ impl eframe::App for GetLogApp {
         self.ui_left(ctx);
         self.ui_right(ctx);
         self.ui_session(ctx);
+        self.ui_left_resize(ctx);
         self.ui_modals(ctx);
         self.ui_toast(ctx);
 

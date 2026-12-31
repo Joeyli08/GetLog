@@ -55,6 +55,7 @@ impl GetLogApp {
     pub fn ui_left(&mut self, ctx: &egui::Context) {
         // 用户收起或窗口过窄自动让位时完全隐藏
         if self.left_collapsed || !self.show_left_panel {
+            self.left_handle_rect = None;
             return;
         }
         let screen_w = ctx.screen_rect().width();
@@ -404,24 +405,45 @@ impl GetLogApp {
                 });
             });
 
-            // 卡片间隙中的竖直细分隔线：不显示按钮，鼠标移到线上即可拖动调整宽度，双击复位
+            // 记录卡片间隙中拖拽调宽手柄的矩形，实际交互放到顶层覆盖层处理，
+            // 避免左栏收窄后内容最小宽度把交互矩形挤出裁剪区、导致鼠标拖不动
             let rect = ui.max_rect();
             let handle = egui::Rect::from_min_max(
-                egui::pos2(rect.right() - PANEL_GAP, rect.top()),
+                egui::pos2(rect.right() - PANEL_GAP - 3.0, rect.top()),
                 egui::pos2(rect.right(), rect.bottom()),
             );
-            let resp = ui
-                .interact(handle, ui.id().with("left_resize"), Sense::click_and_drag())
-                .on_hover_cursor(CursorIcon::ResizeHorizontal);
-            if resp.dragged() {
-                let max_w = self.max_left_width(screen_w);
-                self.left_width = (self.left_width + resp.drag_delta().x).clamp(LEFT_MIN_WIDTH, max_w);
-            }
-            if resp.double_clicked() {
-                self.left_width = LEFT_DEFAULT_WIDTH;
-            }
-            // 卡片之间保持纯留白，不绘制任何分割线；间隙区域仍可悬停拖动调整宽度
-            resp.on_hover_text("拖动调整「串口参数」栏宽度，双击恢复默认").clicked();
+            self.left_handle_rect = Some(handle);
         });
+    }
+
+    /// 左栏宽度拖拽手柄：以无裁剪的透明覆盖层注册在面板之上，保证窄宽度下依然可拖动
+    pub fn ui_left_resize(&mut self, ctx: &egui::Context) {
+        if self.left_collapsed || !self.show_left_panel {
+            return;
+        }
+        let Some(handle) = self.left_handle_rect else {
+            return;
+        };
+        let screen_w = ctx.screen_rect().width();
+        egui::Area::new(egui::Id::new("left_resize_overlay"))
+            .order(egui::Order::Middle)
+            .fixed_pos(handle.min)
+            .movable(false)
+            .interactable(true)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let (_, resp) = ui.allocate_exact_size(handle.size(), Sense::click_and_drag());
+                let resp = resp.on_hover_cursor(CursorIcon::ResizeHorizontal);
+                if resp.dragged() {
+                    let max_w = self.max_left_width(screen_w);
+                    self.left_width =
+                        (self.left_width + resp.drag_delta().x).clamp(LEFT_MIN_WIDTH, max_w);
+                }
+                if resp.double_clicked() {
+                    self.left_width = LEFT_DEFAULT_WIDTH;
+                }
+                resp.on_hover_text("拖动调整「串口参数」栏宽度，双击恢复默认")
+                    .clicked();
+            });
     }
 }
