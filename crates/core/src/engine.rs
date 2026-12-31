@@ -10,7 +10,8 @@ use serialport::SerialPort;
 use tokio::sync::broadcast;
 
 use crate::autosend::{
-    render_send_list, AutoSendItem, AutoSendItemStatus, AutoSendStatus, MIN_INTERVAL_MS,
+    render_send_list, AutoSendItem, AutoSendItemStatus, AutoSendStatus, MAX_INTERVAL_MS,
+    MIN_INTERVAL_MS,
 };
 use crate::codec::{append_line_ending, decode_bytes, encode_text, format_hex, parse_hex};
 use crate::config::{
@@ -28,6 +29,7 @@ use crate::models::{
 };
 use crate::port;
 use crate::preset::{new_id, PresetCommand};
+use crate::transfer::RawDoc;
 
 struct PortHandle {
     generation: u64,
@@ -286,9 +288,7 @@ impl SerialEngine {
             .ok_or_else(|| CoreError::PresetNotFound(id.into()))?
             .clone();
         drop(cfg);
-        if preset.delay_ms > 0 {
-            thread::sleep(Duration::from_millis(preset.delay_ms.min(60_000)));
-        }
+        // 固定指令点击即发，delay/delay_ms 参数仅为兼容导入格式保留，不再延时
         send_inner(
             &self.inner,
             SendRequest {
@@ -340,6 +340,20 @@ impl SerialEngine {
     pub fn export_auto_send(&self) -> String {
         let items = self.inner.config.read().unwrap().auto_send.items.clone();
         render_send_list(&items)
+    }
+
+    /// 记录 / 清除自动发送导入来源（原始 JSON 与字段快照），用于原样导出
+    pub fn set_auto_raw(&self, raw: Option<RawDoc>) -> Result<()> {
+        let mut cfg = self.inner.config.write().unwrap();
+        cfg.auto_raw = raw;
+        self.inner.save_config_locked(&cfg)
+    }
+
+    /// 记录 / 清除固定指令导入来源（原始 JSON 与字段快照），用于原样导出
+    pub fn set_preset_raw(&self, raw: Option<RawDoc>) -> Result<()> {
+        let mut cfg = self.inner.config.write().unwrap();
+        cfg.preset_raw = raw;
+        self.inner.save_config_locked(&cfg)
     }
 
     /// 立即发送自动发送列表中的某一条
@@ -1536,9 +1550,7 @@ fn normalize_auto_items(items: Vec<AutoSendItem>) -> Vec<AutoSendItem> {
             if item.id.trim().is_empty() {
                 item.id = new_id();
             }
-            if item.interval_ms < MIN_INTERVAL_MS {
-                item.interval_ms = MIN_INTERVAL_MS;
-            }
+            item.interval_ms = item.interval_ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS);
             item.order = idx as i32;
             item
         })
@@ -1921,6 +1933,12 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     }
     if let Some(a) = patch.auto_send {
         cfg.auto_send = a;
+    }
+    if let Some(r) = patch.preset_raw {
+        cfg.preset_raw = r;
+    }
+    if let Some(r) = patch.auto_raw {
+        cfg.auto_raw = r;
     }
     // 仅在目录为空或用户确实更换了目录时才做可写探测，避免每次保存配置都创建/删除探针文件
     if cfg.log.dir.as_os_str().is_empty()

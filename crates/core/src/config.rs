@@ -8,6 +8,7 @@ use crate::models::{
     PortSettings, SendFormat, TextEncoding, TimestampFormat,
 };
 use crate::preset::PresetCommand;
+use crate::transfer::RawDoc;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisplayConfig {
@@ -210,6 +211,12 @@ pub struct AppConfig {
     pub auto_send: AutoSendConfig,
     /// 最近发送历史（去重，最新在前）
     pub send_history: Vec<String>,
+    /// 导入固定指令时的原始 JSON 与条目快照，用于未修改时原样导出
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_raw: Option<RawDoc>,
+    /// 导入自动发送时的原始 JSON 与条目快照，用于未修改时原样导出
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_raw: Option<RawDoc>,
 }
 
 impl Default for AppConfig {
@@ -244,6 +251,8 @@ impl Default for AppConfig {
             presets: Vec::new(),
             auto_send: AutoSendConfig::default(),
             send_history: Vec::new(),
+            preset_raw: None,
+            auto_raw: None,
         }
     }
 }
@@ -566,6 +575,8 @@ pub struct ConfigPatch {
     pub log: Option<LogConfig>,
     pub send: Option<SendConfig>,
     pub auto_send: Option<AutoSendConfig>,
+    pub preset_raw: Option<Option<RawDoc>>,
+    pub auto_raw: Option<Option<RawDoc>>,
 }
 
 #[cfg(test)]

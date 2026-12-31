@@ -13,15 +13,16 @@
 //! 保证与外部工具互相导入导出完全兼容。
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
-use crate::error::{CoreError, Result};
+use crate::error::Result;
 use crate::models::{LineEnding, SendFormat};
 use crate::preset::new_id;
 
 pub const DEFAULT_INTERVAL_MS: u64 = 1000;
 /// 自动发送允许的最小间隔（毫秒），与定时发送保持一致
 pub const MIN_INTERVAL_MS: u64 = 10;
+/// 自动发送允许的最大间隔：24 小时（毫秒）
+pub const MAX_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 
 fn default_true() -> bool {
     true
@@ -105,7 +106,7 @@ pub struct AutoSendStatus {
 }
 
 /// 根据指令内容生成默认名称（首行、去空白，过长截断）
-fn default_name(content: &str) -> String {
+pub(crate) fn default_name(content: &str) -> String {
     let first = content
         .lines()
         .map(|l| l.trim())
@@ -119,91 +120,20 @@ fn default_name(content: &str) -> String {
     }
 }
 
-/// 解析 send_list.json，返回待导入的自动发送条目（未分配 id/order，由调用方补齐）
+/// 解析 send_list.json，返回待导入的自动发送条目（兼容 `delay` / `interval_ms`）
 pub fn parse_send_list(data: &str, interval_ms: u64) -> Result<Vec<AutoSendItem>> {
-    let value: Value = serde_json::from_str(data)
-        .map_err(|e| CoreError::Config(format!("send_list.json 解析失败: {}", e)))?;
-    let array = match &value {
-        Value::Array(items) => items.clone(),
-        Value::Object(map) => match map.get("items").or_else(|| map.get("list")) {
-            Some(Value::Array(items)) => items.clone(),
-            _ => {
-                return Err(CoreError::Config(
-                    "send_list.json 格式错误：应为 [{\"text\": \"...\"}, ...] 数组".into(),
-                ))
-            }
-        },
-        _ => {
-            return Err(CoreError::Config(
-                "send_list.json 格式错误：应为 [{\"text\": \"...\"}, ...] 数组".into(),
-            ))
-        }
-    };
-    let interval = interval_ms.max(MIN_INTERVAL_MS);
-    let mut out = Vec::new();
-    for (idx, entry) in array.iter().enumerate() {
-        let Some(obj) = entry.as_object() else {
-            return Err(CoreError::Config(format!(
-                "send_list.json 第 {} 项不是对象",
-                idx + 1
-            )));
-        };
-        let text = match obj.get("text") {
-            Some(Value::String(s)) => s.clone(),
-            Some(other) => other.to_string(),
-            None => {
-                return Err(CoreError::Config(format!(
-                    "send_list.json 第 {} 项缺少 text 字段",
-                    idx + 1
-                )))
-            }
-        };
-        if text.is_empty() {
-            continue;
-        }
-        let name = obj
-            .get("name")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_else(|| default_name(&text));
-        let item_interval = obj
-            .get("interval_ms")
-            .and_then(|v| v.as_u64())
-            .map(|v| v.max(MIN_INTERVAL_MS))
-            .unwrap_or(interval);
-        let repeat = obj.get("repeat").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-        out.push(AutoSendItem {
-            id: String::new(),
-            name,
-            content: text,
-            format: SendFormat::Text,
-            line_ending: Some(LineEnding::None),
-            interval_ms: item_interval,
-            repeat,
-            enabled: true,
-            order: idx as i32,
-        });
-    }
-    Ok(out)
+    crate::transfer::parse_auto_send(data, interval_ms)
 }
 
-/// 导出为 send_list.json（只保留 text 字段，与外部工具格式一致）
+/// 导出为 send_list.json：每条包含 `text` 与 `delay`（毫秒），4 空格缩进
 pub fn render_send_list(items: &[AutoSendItem]) -> String {
-    let entries: Vec<Value> = items
-        .iter()
-        .map(|item| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("text".into(), Value::String(item.export_text()));
-            Value::Object(obj)
-        })
-        .collect();
-    serde_json::to_string_pretty(&entries).unwrap_or_else(|_| "[]".into())
+    crate::transfer::render_auto_send(items)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     #[test]
     fn parse_sample_send_list() {
@@ -228,12 +158,15 @@ mod tests {
         a.line_ending = Some(LineEnding::None);
         let mut b = AutoSendItem::new("复位", "AT+RST\r\n");
         b.line_ending = Some(LineEnding::None);
+        let (delay_a, delay_b) = (a.interval_ms, b.interval_ms);
         let text = render_send_list(&[a, b]);
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value.as_array().unwrap().len(), 2);
         assert_eq!(value[0]["text"], "mac\r\n");
         assert_eq!(value[1]["text"], "AT+RST\r\n");
-        assert_eq!(value[0].as_object().unwrap().len(), 1);
+        assert_eq!(value[1]["delay"], delay_b);
+        assert_eq!(value[0].as_object().unwrap().len(), 2);
+        assert_eq!(value[0]["delay"], delay_a);
         // 再导入应完整还原
         let back = parse_send_list(&text, 1000).unwrap();
         assert_eq!(back[0].content, "mac\r\n");

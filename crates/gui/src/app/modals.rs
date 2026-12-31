@@ -756,7 +756,7 @@ impl GetLogApp {
                         control_cell(ui, 140.0, |ui| {
                             ui.add(
                                 egui::DragValue::new(&mut edit.draft.interval)
-                                    .range(10..=600_000)
+                                    .range(10..=getlog_core::autosend::MAX_INTERVAL_MS)
                                     .speed(10.0),
                             );
                         });
@@ -886,16 +886,6 @@ impl GetLogApp {
                                 });
                         });
                     });
-                    ui.vertical(|ui| {
-                        form_label(ui, 140.0, "发送前延时（ms）");
-                        control_cell(ui, 140.0, |ui| {
-                            ui.add(
-                                egui::DragValue::new(&mut edit.draft.delay_ms)
-                                    .range(0..=60_000)
-                                    .speed(10.0),
-                            );
-                        });
-                    });
                 });
                 ui.add_space(8.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -923,7 +913,7 @@ impl GetLogApp {
                 });
             });
         if save {
-            let content = super::esc_ctrl(&super::unesc_ctrl(edit.draft.content.trim()));
+            let content = super::esc_ctrl(&super::unesc_ctrl(&edit.draft.content));
             if content.is_empty() {
                 self.toast("请填写发送内容");
                 self.preset_edit = Some(edit);
@@ -933,7 +923,6 @@ impl GetLogApp {
                 p.title = edit.draft.title.trim().to_string();
                 p.content = content;
                 p.format = edit.draft.format;
-                p.delay_ms = edit.draft.delay_ms;
             }
             self.preset_dirty_at = Some(Instant::now());
             self.save_preset_draft(false);

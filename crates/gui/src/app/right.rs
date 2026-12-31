@@ -125,6 +125,53 @@ fn inline_field(
     .changed()
 }
 
+/// 名称列与内容列之间的可拖动分隔条宽度
+const SPLIT_HANDLE_W: f32 = 7.0;
+
+/// 名称与内容之间的拖动分隔条：整列所有条目共享同一宽度，双击恢复默认
+fn split_handle(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    preferred: &mut f32,
+    min: f32,
+    max: f32,
+    default: f32,
+) -> egui::Response {
+    let sp = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(SPLIT_HANDLE_W, ROW_CONTENT_H), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    ui.spacing_mut().item_spacing.x = sp;
+    if resp.dragged() {
+        let hi = max.max(min);
+        *preferred = (*preferred + resp.drag_delta().x).clamp(min, hi);
+    }
+    if resp.double_clicked() {
+        *preferred = default;
+    }
+    let active = resp.hovered() || resp.dragged();
+    let color = if active {
+        theme::PRIMARY
+    } else {
+        Color32::from_rgb(0xD4, 0xDF, 0xEC)
+    };
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), Stroke::new(1.0_f32, color));
+    resp.on_hover_cursor(CursorIcon::ResizeHorizontal)
+        .on_hover_text("拖动调整名称列宽度（整列同步），双击恢复默认")
+}
+
+/// 间隔数值框宽度：按当前数字位数自动加宽，保证大数值完整显示
+fn interval_cell_width(ui: &egui::Ui, ms: u64) -> f32 {
+    let galley = ui.painter().layout_no_wrap(
+        ms.to_string(),
+        egui::FontId::proportional(12.0),
+        theme::TEXT,
+    );
+    (galley.size().x + 18.0).max(44.0)
+}
+
 impl GetLogApp {
     pub fn ui_right(&mut self, ctx: &egui::Context) {
         // 用户收起或窗口过窄自动让位时完全隐藏
@@ -519,6 +566,7 @@ impl GetLogApp {
         let focus_id = self.preset_focus.take();
         let mut focus_used = false;
         {
+            let name_w = &mut self.preset_name_w;
             let draft = &mut self.preset_draft;
             let make_scroll = || {
                 egui::ScrollArea::vertical()
@@ -547,7 +595,7 @@ impl GetLogApp {
                         if focus {
                             focus_used = true;
                         }
-                        let act = preset_row_ui(ui, p, focus);
+                        let act = preset_row_ui(ui, p, focus, name_w);
                         if act.edited {
                             edited = true;
                         }
@@ -570,7 +618,7 @@ impl GetLogApp {
                         if focus {
                             focus_used = true;
                         }
-                        let act = preset_row_ui(ui, p, focus);
+                        let act = preset_row_ui(ui, p, focus, name_w);
                         if act.edited {
                             edited = true;
                         }
@@ -598,7 +646,6 @@ impl GetLogApp {
                         title: p.title.clone(),
                         content: p.content.clone(),
                         format: p.format,
-                        delay_ms: p.delay_ms,
                     },
                 });
             }
@@ -670,6 +717,7 @@ impl GetLogApp {
         let focus_id = self.auto_focus.take();
         let mut focus_used = false;
         {
+            let name_w = &mut self.auto_name_w;
             let running = self.auto_status.running;
             // 状态查找改为哈希表，避免条目多时每行线性扫描（O(n²)）
             let status_map: HashMap<&str, (u32, bool)> = self
@@ -702,7 +750,7 @@ impl GetLogApp {
                         if focus {
                             focus_used = true;
                         }
-                        let act = auto_row_ui(ui, it, st, running, focus);
+                        let act = auto_row_ui(ui, it, st, running, focus, name_w);
                         if act.edited {
                             edited = true;
                         }
@@ -726,7 +774,7 @@ impl GetLogApp {
                         if focus {
                             focus_used = true;
                         }
-                        let act = auto_row_ui(ui, it, st, running, focus);
+                        let act = auto_row_ui(ui, it, st, running, focus, name_w);
                         if act.edited {
                             edited = true;
                         }
@@ -875,6 +923,7 @@ impl GetLogApp {
         let mut delete_idx: Option<usize> = None;
         let mut open_style: Option<usize> = None;
         {
+            let name_w = &mut self.filter_name_w;
             let draft = &mut self.filter_draft;
             let make_scroll = || {
                 egui::ScrollArea::vertical()
@@ -900,7 +949,7 @@ impl GetLogApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for i in range {
                         let r = &mut draft[i];
-                        let act = filter_row_ui(ui, r);
+                        let act = filter_row_ui(ui, r, name_w);
                         if act.edited {
                             edited = true;
                         }
@@ -916,7 +965,7 @@ impl GetLogApp {
                 make_scroll().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for (i, r) in draft.iter_mut().enumerate() {
-                        let act = filter_row_ui(ui, r);
+                        let act = filter_row_ui(ui, r, name_w);
                         if act.edited {
                             edited = true;
                         }
@@ -1021,7 +1070,19 @@ impl GetLogApp {
         else {
             return;
         };
-        let text = self.engine.export_auto_send();
+        let items: Vec<AutoSendItem> = self
+            .auto_draft
+            .iter()
+            .map(|it| {
+                let mut raw = it.clone();
+                raw.content = super::unesc_ctrl(&it.content);
+                raw
+            })
+            .collect();
+        let text = getlog_core::transfer::render_auto_send_preserving(
+            &items,
+            self.config.auto_raw.as_ref(),
+        );
         match std::fs::write(&path, text) {
             Ok(_) => self.toast(format!("已导出：{}", path.display())),
             Err(e) => self.toast(format!("导出失败：{}", e)),
@@ -1049,12 +1110,11 @@ impl GetLogApp {
                 raw
             })
             .collect();
-        match serde_json::to_string_pretty(&list) {
-            Ok(text) => match std::fs::write(&path, text) {
-                Ok(_) => self.toast(format!("已导出：{}", path.display())),
-                Err(e) => self.toast(format!("导出失败：{}", e)),
-            },
-            Err(e) => self.toast(format!("序列化失败：{}", e)),
+        let text =
+            getlog_core::transfer::render_preset_preserving(&list, self.config.preset_raw.as_ref());
+        match std::fs::write(&path, text) {
+            Ok(_) => self.toast(format!("已导出：{}", path.display())),
+            Err(e) => self.toast(format!("导出失败：{}", e)),
         }
     }
 }
@@ -1064,8 +1124,10 @@ fn preset_row_ui(
     ui: &mut egui::Ui,
     p: &mut getlog_core::preset::PresetCommand,
     focus: bool,
+    name_pref: &mut f32,
 ) -> RowAction {
     let mut act = RowAction::default();
+    let mut handle_resp: Option<egui::Response> = None;
     let frame = theme::item_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.allocate_ui_with_layout(
@@ -1074,9 +1136,11 @@ fn preset_row_ui(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let row_w = ui.available_width();
-                let name_w = (row_w * 0.22).clamp(42.0, 70.0);
                 let fmt_w = 24.0;
-                let content_w = (row_w - name_w - fmt_w - 38.0 - 18.0 - 22.0).max(32.0);
+                let rest = fmt_w + 38.0 + 18.0 + 22.0;
+                let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(42.0);
+                let name_w = (*name_pref).clamp(42.0, max_name);
+                let content_w = (row_w - name_w - SPLIT_HANDLE_W - rest).max(32.0);
                 let name_id = ui.make_persistent_id(("preset_name", p.id.as_str()));
                 let content_id = ui.make_persistent_id(("preset_content", p.id.as_str()));
                 if focus {
@@ -1093,6 +1157,14 @@ fn preset_row_ui(
                 ) {
                     act.edited = true;
                 }
+                handle_resp = Some(split_handle(
+                    ui,
+                    ui.make_persistent_id(("preset_split", p.id.as_str())),
+                    name_pref,
+                    42.0,
+                    max_name,
+                    70.0,
+                ));
                 if inline_field(
                     ui,
                     content_id,
@@ -1146,7 +1218,10 @@ fn preset_row_ui(
     if focus {
         ui.scroll_to_rect(frame.response.rect, Some(Align::Center));
     }
-    if row_double_clicked(ui, frame.response.rect) && !act.send && !act.delete {
+    let over_handle = handle_resp
+        .as_ref()
+        .is_some_and(|r| r.hovered() || r.dragged() || r.double_clicked());
+    if !over_handle && row_double_clicked(ui, frame.response.rect) && !act.send && !act.delete {
         act.open_edit = true;
     }
     act
@@ -1159,8 +1234,10 @@ fn auto_row_ui(
     st: Option<(u32, bool)>,
     running: bool,
     focus: bool,
+    name_pref: &mut f32,
 ) -> RowAction {
     let mut act = RowAction::default();
+    let mut handle_resp: Option<egui::Response> = None;
     let frame = theme::item_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.allocate_ui_with_layout(
@@ -1195,8 +1272,11 @@ fn auto_row_ui(
                 if cb.changed() {
                     act.edited = true;
                 }
-                let name_w = (row_w * 0.17).clamp(34.0, 60.0);
-                let content_w = (row_w - name_w - 194.0).max(32.0);
+                let interval_w = interval_cell_width(ui, it.interval_ms);
+                let rest = 148.0 + interval_w;
+                let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(34.0);
+                let name_w = (*name_pref).clamp(34.0, max_name);
+                let content_w = (row_w - name_w - SPLIT_HANDLE_W - rest).max(32.0);
                 let name_id = ui.make_persistent_id(("auto_name", it.id.as_str()));
                 let content_id = ui.make_persistent_id(("auto_content", it.id.as_str()));
                 if focus {
@@ -1213,6 +1293,14 @@ fn auto_row_ui(
                 ) {
                     act.edited = true;
                 }
+                handle_resp = Some(split_handle(
+                    ui,
+                    ui.make_persistent_id(("auto_split", it.id.as_str())),
+                    name_pref,
+                    34.0,
+                    max_name,
+                    60.0,
+                ));
                 if inline_field(
                     ui,
                     content_id,
@@ -1224,10 +1312,10 @@ fn auto_row_ui(
                 ) {
                     act.edited = true;
                 }
-                if centered_cell(ui, 46.0, |ui| {
+                if centered_cell(ui, interval_w, |ui| {
                     ui.add(
                         egui::DragValue::new(&mut it.interval_ms)
-                            .range(10..=600_000)
+                            .range(10..=getlog_core::autosend::MAX_INTERVAL_MS)
                             .speed(10.0),
                     )
                 })
@@ -1282,15 +1370,23 @@ fn auto_row_ui(
     if focus {
         ui.scroll_to_rect(frame.response.rect, Some(Align::Center));
     }
-    if row_double_clicked(ui, frame.response.rect) && !act.send && !act.delete {
+    let over_handle = handle_resp
+        .as_ref()
+        .is_some_and(|r| r.hovered() || r.dragged() || r.double_clicked());
+    if !over_handle && row_double_clicked(ui, frame.response.rect) && !act.send && !act.delete {
         act.open_edit = true;
     }
     act
 }
 
 /// 过滤器单条：每条一个独立圆角卡片，关键词按字色/填充色展示
-fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) -> RowAction {
+fn filter_row_ui(
+    ui: &mut egui::Ui,
+    r: &mut getlog_core::config::HighlightRule,
+    name_pref: &mut f32,
+) -> RowAction {
     let mut act = RowAction::default();
+    let mut handle_resp: Option<egui::Response> = None;
     let frame = theme::item_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.allocate_ui_with_layout(
@@ -1303,7 +1399,8 @@ fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) 
                 }
                 // 行内固定留给勾选框、删除按钮与间距的宽度，避免窄栏时把卡片撑出边界
                 let row_w = ui.available_width();
-                let name_w = (row_w * 0.30).clamp(40.0, 78.0);
+                let max_name = (row_w - 18.0 - SPLIT_HANDLE_W - 40.0 - 18.0 - 15.0).max(40.0);
+                let name_w = (*name_pref).clamp(40.0, max_name);
                 let name_id = ui.make_persistent_id(("filter_name", r.id.as_str()));
                 if inline_field(
                     ui,
@@ -1316,6 +1413,14 @@ fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) 
                 ) {
                     act.edited = true;
                 }
+                handle_resp = Some(split_handle(
+                    ui,
+                    ui.make_persistent_id(("filter_split", r.id.as_str())),
+                    name_pref,
+                    40.0,
+                    max_name,
+                    78.0,
+                ));
                 // 关键词色块：直接按设置的字色与填充色展示，点击可编辑
                 let kw = if r.keyword.is_empty() {
                     "关键词"
@@ -1327,7 +1432,7 @@ fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) 
                 let galley =
                     ui.painter()
                         .layout_no_wrap(kw.to_string(), theme::font_mono(11.5), fg);
-                let max_kw_w = (row_w - 18.0 - name_w - 18.0 - 15.0).max(40.0);
+                let max_kw_w = (row_w - 18.0 - name_w - SPLIT_HANDLE_W - 18.0 - 15.0).max(40.0);
                 let kw_w = (galley.size().x + 14.0).clamp(40.0, max_kw_w);
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(kw_w, 24.0), Sense::click());
                 let p = ui.painter().with_clip_rect(rect);
@@ -1359,7 +1464,10 @@ fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) 
             },
         );
     });
-    if row_double_clicked(ui, frame.response.rect) && !act.delete {
+    let over_handle = handle_resp
+        .as_ref()
+        .is_some_and(|r| r.hovered() || r.dragged() || r.double_clicked());
+    if !over_handle && row_double_clicked(ui, frame.response.rect) && !act.delete {
         act.open = true;
     }
     act

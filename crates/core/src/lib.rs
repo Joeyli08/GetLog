@@ -24,6 +24,7 @@ pub mod models;
 pub mod port;
 pub mod preset;
 pub mod rulefile;
+pub mod transfer;
 
 pub use engine::{PresetPatch, SerialEngine};
 pub use error::{CoreError, Result};

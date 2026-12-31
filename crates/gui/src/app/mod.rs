@@ -202,6 +202,10 @@ pub struct GetLogApp {
     pub acc_preset: bool,
     pub acc_auto: bool,
     pub acc_filter: bool,
+    /// 列表中名称列的统一宽度（可拖动名称与内容之间的分隔线调整，整列同步）
+    pub preset_name_w: f32,
+    pub auto_name_w: f32,
+    pub filter_name_w: f32,
 
     pub send_text: String,
     pub clear_before_send: bool,
@@ -316,7 +320,6 @@ pub struct PresetAddDraft {
     pub title: String,
     pub content: String,
     pub format: getlog_core::models::SendFormat,
-    pub delay_ms: u64,
 }
 
 impl Default for PresetAddDraft {
@@ -325,7 +328,6 @@ impl Default for PresetAddDraft {
             title: String::new(),
             content: String::new(),
             format: getlog_core::models::SendFormat::Text,
-            delay_ms: 0,
         }
     }
 }
@@ -546,6 +548,9 @@ impl GetLogApp {
             acc_preset: true,
             acc_auto: true,
             acc_filter: true,
+            preset_name_w: 70.0,
+            auto_name_w: 60.0,
+            filter_name_w: 78.0,
             send_text: String::new(),
             clear_before_send: false,
             send_history,
@@ -1101,31 +1106,9 @@ impl GetLogApp {
         }
     }
 
-    /// 发送固定指令（带延时则后台发送，避免卡住界面）
+    /// 发送固定指令：点击立即发送，不再受 delay / delay_ms 参数影响
     pub(crate) fn send_preset_by_id(&mut self, id: String) {
-        let delay = self
-            .preset_draft
-            .iter()
-            .find(|p| p.id == id)
-            .map(|p| p.delay_ms)
-            .unwrap_or(0);
-        if delay > 0 {
-            self.toast(format!("{} ms 后发送固定指令…", delay));
-        }
-        let engine = self.engine.clone();
-        let tx = self.bg_tx.clone();
-        let repaint = self.repaint_handle();
-        let spawned = thread::Builder::new()
-            .name("getlog-preset-send".into())
-            .spawn(move || {
-                if let Err(e) = engine.send_preset(&id) {
-                    let _ = tx.send(BgMsg::Toast(format!("发送失败：{}", e)));
-                }
-                if let Some(c) = repaint {
-                    c.request_repaint();
-                }
-            });
-        if let Err(e) = spawned {
+        if let Err(e) = self.engine.send_preset(&id) {
             self.toast(format!("发送失败：{}", e));
         }
     }
@@ -1557,6 +1540,8 @@ impl GetLogApp {
                     log: Some(cfg.log.clone()),
                     send: Some(cfg.send.clone()),
                     auto_send: Some(cfg.auto_send.clone()),
+                    preset_raw: Some(cfg.preset_raw.clone()),
+                    auto_raw: Some(cfg.auto_raw.clone()),
                 };
                 if self.apply_patch(patch) {
                     self.selected_port = cfg.port.name.clone();
@@ -1582,9 +1567,14 @@ impl GetLogApp {
                 }
             }
             ImportKind::SendList => {
-                let (count, st) = self
+                let default_interval = self.config.send.timer_interval_ms;
+                let (items, raw) =
+                    getlog_core::transfer::parse_auto_send_with_raw(text, default_interval)
+                        .map_err(|e| format!("导入失败：{}", e))?;
+                let count = items.len();
+                let st = self
                     .engine
-                    .import_auto_send(text)
+                    .set_auto_send_items(items)
                     .map_err(|e| format!("导入失败：{}", e))?;
                 self.auto_status = st;
                 self.auto_draft = self
@@ -1599,36 +1589,23 @@ impl GetLogApp {
                     .iter()
                     .map(|x| x.item.clone())
                     .collect();
+                self.config.auto_raw = Some(raw.clone());
+                if let Err(e) = self.engine.set_auto_raw(Some(raw)) {
+                    return Err(format!("已导入，但记录原始 JSON 失败：{}", e));
+                }
                 self.auto_dirty_at = None;
                 Ok(format!("已导入 {} 条自动发送指令", count))
             }
             ImportKind::Preset => {
-                let parsed =
-                    match serde_json::from_str::<Vec<getlog_core::preset::PresetCommand>>(text) {
-                        Ok(list) => Ok(list),
-                        Err(_) => match serde_json::from_str::<serde_json::Value>(text) {
-                            Ok(v) => match v.get("presets") {
-                                Some(arr) => serde_json::from_value::<
-                                    Vec<getlog_core::preset::PresetCommand>,
-                                >(arr.clone())
-                                .map_err(|e| e.to_string()),
-                                None => Err("JSON 中缺少 presets 数组".to_string()),
-                            },
-                            Err(e) => Err(e.to_string()),
-                        },
-                    };
-                let list = parsed.map_err(|e| format!("固定指令格式无效：{}", e))?;
+                let (list, raw) = getlog_core::transfer::parse_presets_with_raw(text)
+                    .map_err(|e| format!("固定指令格式无效：{}", e))?;
                 let count = list.len();
-                self.preset_draft = list
-                    .into_iter()
-                    .map(|mut p| {
-                        if p.id.is_empty() {
-                            p.id = getlog_core::preset::new_id();
-                        }
-                        escaped_preset(&p)
-                    })
-                    .collect();
+                self.preset_draft = list.iter().map(escaped_preset).collect();
+                self.config.preset_raw = Some(raw.clone());
                 self.save_preset_draft(false);
+                if let Err(e) = self.engine.set_preset_raw(Some(raw)) {
+                    return Err(format!("已导入，但记录原始 JSON 失败：{}", e));
+                }
                 Ok(format!("已导入 {} 条固定指令", count))
             }
         }
