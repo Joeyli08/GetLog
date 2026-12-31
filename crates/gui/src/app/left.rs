@@ -12,6 +12,25 @@ const FIELD_BG: Color32 = Color32::from_rgb(0xE6, 0xE6, 0xE6);
 const FIELD_BG_HOVER: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
 const FIELD_H: f32 = 28.0;
 
+/// 左栏字段标签占位：先占住左侧宽度，等右侧输入框绘制完成后再按输入框中心线绘制文字
+fn label_slot(ui: &mut egui::Ui, width: f32, height: f32) -> egui::Rect {
+    ui.allocate_exact_size(egui::vec2(width, height), Sense::hover())
+        .0
+}
+
+/// 在已占位的标签区域内绘制文字，并按控件文字中心线垂直居中
+fn paint_label(ui: &egui::Ui, slot: egui::Rect, text: &str, center_y: f32) {
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), font, theme::MUTED);
+    ui.painter().galley(
+        egui::pos2(slot.left(), center_y - galley.size().y / 2.0),
+        galley,
+        theme::MUTED,
+    );
+}
+
 fn style_gray_field(ui: &mut egui::Ui) {
     let w = &mut ui.visuals_mut().widgets;
     w.inactive.weak_bg_fill = FIELD_BG;
@@ -81,8 +100,11 @@ impl GetLogApp {
 
                             let full_w = ui.available_width();
                         // 串口号
-                        ui.horizontal(|ui| {
-                            ui.add_sized([48.0, 22.0], egui::Label::new(RichText::new("串口号").size(12.0).color(theme::MUTED)));
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(full_w, FIELD_H),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                            let label_slot = label_slot(ui, 48.0, FIELD_H);
                             let cur_text = if self.status.connected {
                                 self.status.port.as_deref().unwrap_or("")
                             } else if !self.selected_port.is_empty() {
@@ -95,11 +117,17 @@ impl GetLogApp {
                             } else {
                                 cur_text.to_string()
                             };
-                            ui.scope(|ui| {
+                            let combo_resp = ui.scope(|ui| {
                                 style_gray_field(ui);
+                                // 与下方波特率输入框保持相同的左右内边距与字体，框内文字左侧留白一致
+                                ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
                                 egui::ComboBox::from_id_salt("port_combo")
                                     .width(full_w - 56.0)
-                                    .selected_text(selected_text)
+                                    .selected_text(
+                                        RichText::new(selected_text)
+                                            .size(12.5)
+                                            .color(theme::TEXT),
+                                    )
                                     .show_ui(ui, |ui| {
                                         // 下拉内容仅在展开时构建，避免每帧克隆整份端口列表
                                         let cur = if self.status.connected {
@@ -137,19 +165,24 @@ impl GetLogApp {
                                             ps.name = name;
                                             self.apply_patch(ConfigPatch { port: Some(ps), ..Default::default() });
                                         }
-                                    });
+                                    })
+                                    .response
                             });
+                            paint_label(ui, label_slot, "串口号", combo_resp.inner.rect.center().y);
                         });
 
                         // 波特率：与上方串口号一致的灰底圆角框，数字可直接编辑，右侧箭头展开预设
-                        ui.horizontal(|ui| {
-                            ui.add_sized([48.0, FIELD_H], egui::Label::new(RichText::new("波特率").size(12.0).color(theme::MUTED)));
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(full_w, FIELD_H),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                            let label_slot = label_slot(ui, 48.0, FIELD_H);
                             let cur = self.config.port.baud_rate;
                             let box_w = (full_w - 56.0).max(80.0);
-                            egui::Frame::new()
+                            let frame_resp = egui::Frame::new()
                                 .fill(FIELD_BG)
                                 .corner_radius(egui::CornerRadius::same(6))
-                                .inner_margin(Margin { left: 8, right: 0, top: 0, bottom: 0 })
+                                .inner_margin(Margin { left: 7, right: 1, top: 0, bottom: 0 })
                                 .show(ui, |ui| {
                                     ui.set_width(box_w - 8.0);
                                     ui.horizontal(|ui| {
@@ -161,7 +194,7 @@ impl GetLogApp {
                                                 .frame(false)
                                                 .margin(Margin::symmetric(0, 0))
                                                 .vertical_align(Align::Center)
-                                                .font(theme::font_mono(12.5)),
+                                                .font(egui::FontId::proportional(12.5)),
                                         );
                                         let edit_id = resp.id;
                                         if resp.double_clicked() {
@@ -225,6 +258,7 @@ impl GetLogApp {
                                         ));
                                     });
                                 });
+                            paint_label(ui, label_slot, "波特率", frame_resp.response.rect.center().y);
                         });
 
                         // 打开/关闭串口（自动重连期间点击可停止重连）

@@ -108,24 +108,31 @@ impl GetLogApp {
                     ui.set_width(502.0);
                     ui.label(RichText::new("日志文件保存地址（Windows 默认 D:\\LOG，后缀 .log）").size(11.5).strong().color(theme::MUTED));
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        styled_field(ui, &mut self.settings.log_dir, 252.0);
-                        if ui.button("选择文件夹…").clicked() {
-                            let start = PathBuf::from(self.settings.log_dir.trim());
-                            let dialog = if start.is_dir() {
-                                rfd::FileDialog::new().set_directory(&start)
-                            } else {
-                                rfd::FileDialog::new()
-                            };
-                            if let Some(dir) = dialog.pick_folder() {
-                                self.settings.log_dir = dir.display().to_string();
+                    let row_w = ui.available_width();
+                    exact_cell(
+                        ui,
+                        row_w,
+                        28.0,
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            styled_field(ui, &mut self.settings.log_dir, 252.0);
+                            if ui.button("选择文件夹…").clicked() {
+                                let start = PathBuf::from(self.settings.log_dir.trim());
+                                let dialog = if start.is_dir() {
+                                    rfd::FileDialog::new().set_directory(&start)
+                                } else {
+                                    rfd::FileDialog::new()
+                                };
+                                if let Some(dir) = dialog.pick_folder() {
+                                    self.settings.log_dir = dir.display().to_string();
+                                    apply_dir = true;
+                                }
+                            }
+                            if ui.button("应用路径").clicked() {
                                 apply_dir = true;
                             }
-                        }
-                        if ui.button("应用路径").clicked() {
-                            apply_dir = true;
-                        }
-                    });
+                        },
+                    );
                     let log_status = if self.log.active {
                         format!(
                             "正在写入：{} · {} B",
@@ -145,51 +152,74 @@ impl GetLogApp {
                     ui.set_width(502.0);
                     ui.label(RichText::new("文件分包").size(11.5).strong().color(theme::MUTED));
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.checkbox(&mut self.settings.log_split_enabled, "启用文件分包");
-                        if self.settings.log_split_enabled {
-                            egui::ComboBox::from_id_salt("set_split_mode")
-                                .width(130.0)
-                                .selected_text(match self.settings.log_split_mode {
-                                    LogSplitMode::Size => "按文件大小",
-                                    LogSplitMode::Time => "按时间",
-                                })
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Size, "按文件大小");
-                                    ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Time, "按时间");
+                    let row_w = ui.available_width();
+                    exact_cell(
+                        ui,
+                        row_w,
+                        28.0,
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.checkbox(&mut self.settings.log_split_enabled, "启用文件分包");
+                            if self.settings.log_split_enabled {
+                                combo_cell(ui, 130.0, |ui| {
+                                    egui::ComboBox::from_id_salt("set_split_mode")
+                                        .width(130.0)
+                                        .selected_text(match self.settings.log_split_mode {
+                                            LogSplitMode::Size => "按文件大小",
+                                            LogSplitMode::Time => "按时间",
+                                        })
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Size, "按文件大小");
+                                            ui.selectable_value(&mut self.settings.log_split_mode, LogSplitMode::Time, "按时间");
+                                        });
                                 });
-                        }
-                    });
+                            }
+                        },
+                    );
                     if self.settings.log_split_enabled {
                         match self.settings.log_split_mode {
                             LogSplitMode::Size => {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
-                                    ui.add(
-                                        egui::DragValue::new(&mut self.settings.log_split_size_mb)
-                                            .range(1..=4096)
-                                            .speed(1.0)
-                                            .suffix(" MB"),
-                                    );
-                                    ui.label(RichText::new("新建一个文件（原名后加 (1)、(2)…）").size(11.0).color(theme::MUTED));
-                                });
+                                let row_w = ui.available_width();
+                                exact_cell(
+                                    ui,
+                                    row_w,
+                                    28.0,
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.settings.log_split_size_mb)
+                                                .range(1..=4096)
+                                                .speed(1.0)
+                                                .suffix(" MB"),
+                                        );
+                                        ui.label(RichText::new("新建一个文件（原名后加 (1)、(2)…）").size(11.0).color(theme::MUTED));
+                                    },
+                                );
                             }
                             LogSplitMode::Time => {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
-                                    ui.add(
-                                        egui::DragValue::new(&mut self.settings.log_split_minutes)
-                                            .range(1..=10080)
-                                            .speed(1.0)
-                                            .suffix(" 分钟"),
-                                    );
-                                    ui.label(RichText::new("新建一个文件").size(11.0).color(theme::MUTED));
-                                    for (label, mins) in [("5分", 5), ("15分", 15), ("30分", 30), ("1小时", 60), ("1天", 1440)] {
-                                        if ui.small_button(label).clicked() {
-                                            self.settings.log_split_minutes = mins;
+                                let row_w = ui.available_width();
+                                exact_cell(
+                                    ui,
+                                    row_w,
+                                    28.0,
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.label(RichText::new("每").size(11.5).color(theme::MUTED));
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.settings.log_split_minutes)
+                                                .range(1..=10080)
+                                                .speed(1.0)
+                                                .suffix(" 分钟"),
+                                        );
+                                        ui.label(RichText::new("新建一个文件").size(11.0).color(theme::MUTED));
+                                        for (label, mins) in [("5分", 5), ("15分", 15), ("30分", 30), ("1小时", 60), ("1天", 1440)] {
+                                            if ui.small_button(label).clicked() {
+                                                self.settings.log_split_minutes = mins;
+                                            }
                                         }
-                                    }
-                                });
+                                    },
+                                );
                             }
                         }
                     }
@@ -201,23 +231,33 @@ impl GetLogApp {
                     ui.set_width(502.0);
                     ui.label(RichText::new("显示过滤（逗号或分号分隔多个关键词，只影响屏幕显示）").size(11.5).strong().color(theme::MUTED));
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.settings.filter_keywords)
-                                .hint_text("例如 DEBUG, heartbeat")
-                                .desired_width(352.0),
-                        );
-                        egui::ComboBox::from_id_salt("set_filter_mode")
-                            .width(108.0)
-                            .selected_text(match self.settings.filter_mode {
-                                FilterMode::Exclude => "排除命中",
-                                FilterMode::Include => "仅显示命中",
-                            })
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Exclude, "排除命中");
-                                ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Include, "仅显示命中");
+                    let row_w = ui.available_width();
+                    exact_cell(
+                        ui,
+                        row_w,
+                        28.0,
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.settings.filter_keywords)
+                                    .hint_text("例如 DEBUG, heartbeat")
+                                    .desired_width(352.0)
+                                    .vertical_align(Align::Center),
+                            );
+                            combo_cell(ui, 108.0, |ui| {
+                                egui::ComboBox::from_id_salt("set_filter_mode")
+                                    .width(108.0)
+                                    .selected_text(match self.settings.filter_mode {
+                                        FilterMode::Exclude => "排除命中",
+                                        FilterMode::Include => "仅显示命中",
+                                    })
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Exclude, "排除命中");
+                                        ui.selectable_value(&mut self.settings.filter_mode, FilterMode::Include, "仅显示命中");
+                                    });
                             });
-                    });
+                        },
+                    );
                     ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut self.settings.filter_case, "区分大小写");
@@ -690,53 +730,44 @@ impl GetLogApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("格式")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        egui::ComboBox::from_id_salt("am_format")
-                            .width(180.0)
-                            .selected_text(send_format_label(self.auto_add.format))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.auto_add.format,
-                                    SendFormat::Text,
-                                    "文本",
-                                );
-                                ui.selectable_value(
-                                    &mut self.auto_add.format,
-                                    SendFormat::Hex,
-                                    "HEX",
-                                );
-                            });
+                        form_label(ui, 180.0, "格式");
+                        combo_cell(ui, 180.0, |ui| {
+                            egui::ComboBox::from_id_salt("am_format")
+                                .width(180.0)
+                                .selected_text(send_format_label(self.auto_add.format))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.auto_add.format,
+                                        SendFormat::Text,
+                                        "文本",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.auto_add.format,
+                                        SendFormat::Hex,
+                                        "HEX",
+                                    );
+                                });
+                        });
                     });
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("发送间隔（ms）")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut self.auto_add.interval)
-                                .range(10..=600_000)
-                                .speed(10.0),
-                        );
+                        form_label(ui, 140.0, "发送间隔（ms）");
+                        control_cell(ui, 140.0, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.auto_add.interval)
+                                    .range(10..=600_000)
+                                    .speed(10.0),
+                            );
+                        });
                     });
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("发送次数（0=不限）")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut self.auto_add.repeat)
-                                .range(0..=999_999)
-                                .speed(1.0),
-                        );
+                        form_label(ui, 140.0, "发送次数（0=不限）");
+                        control_cell(ui, 140.0, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.auto_add.repeat)
+                                    .range(0..=999_999)
+                                    .speed(1.0),
+                            );
+                        });
                     });
                 });
                 ui.add_space(8.0);
@@ -823,40 +854,34 @@ impl GetLogApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("格式")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        egui::ComboBox::from_id_salt("pm_format")
-                            .width(180.0)
-                            .selected_text(send_format_label(self.preset_add.format))
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut self.preset_add.format,
-                                    SendFormat::Text,
-                                    "文本",
-                                );
-                                ui.selectable_value(
-                                    &mut self.preset_add.format,
-                                    SendFormat::Hex,
-                                    "HEX",
-                                );
-                            });
+                        form_label(ui, 180.0, "格式");
+                        combo_cell(ui, 180.0, |ui| {
+                            egui::ComboBox::from_id_salt("pm_format")
+                                .width(180.0)
+                                .selected_text(send_format_label(self.preset_add.format))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut self.preset_add.format,
+                                        SendFormat::Text,
+                                        "文本",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.preset_add.format,
+                                        SendFormat::Hex,
+                                        "HEX",
+                                    );
+                                });
+                        });
                     });
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("发送前延时（ms）")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        ui.add(
-                            egui::DragValue::new(&mut self.preset_add.delay_ms)
-                                .range(0..=60_000)
-                                .speed(10.0),
-                        );
+                        form_label(ui, 140.0, "发送前延时（ms）");
+                        control_cell(ui, 140.0, |ui| {
+                            ui.add(
+                                egui::DragValue::new(&mut self.preset_add.delay_ms)
+                                    .range(0..=60_000)
+                                    .speed(10.0),
+                            );
+                        });
                     });
                 });
                 ui.add_space(8.0);
@@ -968,16 +993,23 @@ impl GetLogApp {
                 // 匹配方式
                 theme::section_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("匹配方式")
-                                .size(11.5)
-                                .strong()
-                                .color(theme::MUTED),
-                        );
-                        ui.checkbox(&mut edit.draft.regex, "正则");
-                        ui.checkbox(&mut edit.draft.case_sensitive, "区分大小写");
-                    });
+                    let row_w = ui.available_width();
+                    exact_cell(
+                        ui,
+                        row_w,
+                        28.0,
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new("匹配方式")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(theme::MUTED),
+                            );
+                            ui.checkbox(&mut edit.draft.regex, "正则");
+                            ui.checkbox(&mut edit.draft.case_sensitive, "区分大小写");
+                        },
+                    );
                 });
                 ui.add_space(8.0);
                 // 预览
@@ -1142,31 +1174,39 @@ impl GetLogApp {
                         .strong()
                         .color(theme::MUTED),
                 );
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.rename_draft.dir)
-                            .desired_width(360.0)
-                            .font(theme::font_mono(12.0)),
-                    );
-                    if ui.button("选择文件夹…").clicked() {
-                        let typed = PathBuf::from(self.rename_draft.dir.trim());
-                        let start = if typed.is_dir() {
-                            Some(typed)
-                        } else {
-                            typed
-                                .parent()
-                                .filter(|p| p.is_dir())
-                                .map(|p| p.to_path_buf())
-                        };
-                        let mut dialog = rfd::FileDialog::new();
-                        if let Some(dir) = start {
-                            dialog = dialog.set_directory(&dir);
+                let row_w = ui.available_width();
+                exact_cell(
+                    ui,
+                    row_w,
+                    28.0,
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.rename_draft.dir)
+                                .desired_width(360.0)
+                                .vertical_align(Align::Center)
+                                .font(theme::font_mono(12.0)),
+                        );
+                        if ui.button("选择文件夹…").clicked() {
+                            let typed = PathBuf::from(self.rename_draft.dir.trim());
+                            let start = if typed.is_dir() {
+                                Some(typed)
+                            } else {
+                                typed
+                                    .parent()
+                                    .filter(|p| p.is_dir())
+                                    .map(|p| p.to_path_buf())
+                            };
+                            let mut dialog = rfd::FileDialog::new();
+                            if let Some(dir) = start {
+                                dialog = dialog.set_directory(&dir);
+                            }
+                            if let Some(dir) = dialog.pick_folder() {
+                                self.rename_draft.dir = dir.display().to_string();
+                            }
                         }
-                        if let Some(dir) = dialog.pick_folder() {
-                            self.rename_draft.dir = dir.display().to_string();
-                        }
-                    }
-                });
+                    },
+                );
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
@@ -1575,6 +1615,52 @@ fn send_format_label(f: SendFormat) -> &'static str {
     }
 }
 
+/// 固定尺寸槽：先精确占位，再把内容放进槽内按指定布局排布，避免不同文字行高导致列错位
+fn exact_cell<R>(
+    ui: &mut egui::Ui,
+    width: f32,
+    height: f32,
+    layout: Layout,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(rect).layout(layout), add)
+        .inner
+}
+
+/// 弹窗内两列并排时的标签槽：固定高度并垂直居中，保证左右标签及下方控件起始位置一致
+fn form_label(ui: &mut egui::Ui, width: f32, text: &str) {
+    exact_cell(
+        ui,
+        width,
+        20.0,
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.label(RichText::new(text).size(11.5).strong().color(theme::MUTED));
+        },
+    );
+}
+
+/// 弹窗内的控件槽：固定高度并垂直居中，保证同一行的下拉框与数值框文字落在同一水平线
+fn control_cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    exact_cell(ui, width, 28.0, Layout::left_to_right(Align::Center), add)
+}
+
+/// 下拉框槽：ComboBox 在固定槽内会额外下移一个按钮内边距，这里上移等量距离，
+/// 使其与同一行的数值框（DragValue）文字中心线对齐
+fn combo_cell<R>(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let pad_y = ui.spacing().button_padding.y;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 28.0), Sense::hover());
+    let rect = rect.translate(egui::vec2(0.0, -pad_y));
+    ui.allocate_new_ui(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+        add,
+    )
+    .inner
+}
+
 /// 设置页统一输入框：与编码 / 时间戳下拉框相同的白底细边框圆角风格
 fn styled_field(ui: &mut egui::Ui, value: &mut String, inner_width: f32) -> egui::Response {
     let outer_w = inner_width + 16.0;
@@ -1589,6 +1675,7 @@ fn styled_field(ui: &mut egui::Ui, value: &mut String, inner_width: f32) -> egui
                         egui::TextEdit::singleline(value)
                             .frame(false)
                             .margin(Margin::symmetric(0, 0))
+                            .vertical_align(Align::Center)
                             .font(theme::font_mono(12.0)),
                     )
                 })

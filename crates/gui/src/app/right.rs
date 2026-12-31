@@ -97,6 +97,7 @@ fn inline_field(
                     .desired_width((width - 8.0).max(16.0))
                     .clip_text(true)
                     .font(font)
+                    .vertical_align(Align::Center)
                     .margin(Margin::symmetric(4, 3)),
             )
         },
@@ -176,6 +177,7 @@ impl GetLogApp {
                                         egui::TextEdit::singleline(&mut self.send_text)
                                             .hint_text(hint)
                                             .font(theme::font_mono(12.5))
+                                            .vertical_align(Align::Center)
                                             .margin(Margin::symmetric(8, 6)),
                                     );
                                     input_id = Some(resp.id);
