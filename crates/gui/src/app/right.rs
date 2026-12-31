@@ -401,6 +401,11 @@ impl GetLogApp {
                                     .response
                                     .rect;
                                 ui.add_space(CARD_GAP);
+                                // 过滤器展开时吃掉右栏底部剩余空间，
+                                // 规则较多（列表需要滚动）时贴到窗口底部，而不是在下方留一大片空白
+                                if self.acc_filter {
+                                    hs[2] = ui.available_height();
+                                }
                                 card_rects[2] = ui
                                     .allocate_ui_with_layout(
                                         egui::vec2(ui.available_width(), hs[2]),
