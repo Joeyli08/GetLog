@@ -1189,7 +1189,12 @@ fn preset_row_ui(
             egui::vec2(ui.available_width(), ROW_CONTENT_H),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 5.0;
+                // 固定指令使用项目符号圆点作为列表标记
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(6.0, ROW_CONTENT_H), Sense::hover());
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 2.5, theme::MUTED);
                 let row_w = ui.available_width();
                 let fmt_w = 24.0;
                 let rest = fmt_w + 38.0 + 18.0 + 22.0;
@@ -1299,34 +1304,31 @@ fn auto_row_ui(
             egui::vec2(ui.available_width(), ROW_CONTENT_H),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = 3.0;
-                let row_w = ui.available_width();
-                let (txt, color) = match st {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let txt = match st {
                     Some((sent, done)) => {
                         if !it.enabled {
-                            ("已停用".to_string(), theme::MUTED)
+                            "已停用".to_string()
                         } else if done {
-                            (format!("已完成 {} 次", sent), theme::MUTED)
+                            format!("已完成 {} 次", sent)
                         } else if running {
-                            (format!("运行中 · 已发 {}", sent), theme::TEAL_TEXT)
+                            format!("运行中 · 已发 {}", sent)
                         } else if sent > 0 {
-                            (format!("已发 {} 次", sent), theme::MUTED)
+                            format!("已发 {} 次", sent)
                         } else {
-                            ("待机".to_string(), theme::MUTED)
+                            "待机".to_string()
                         }
                     }
-                    None => ("待机".to_string(), theme::MUTED),
+                    None => "待机".to_string(),
                 };
-                let (dot_rect, dot_resp) =
-                    ui.allocate_exact_size(egui::vec2(6.0, 24.0), Sense::hover());
-                ui.painter().circle_filled(dot_rect.center(), 3.0, color);
-                dot_resp.on_hover_text(format!("状态：{}", txt));
+                // 与过滤器一致的方框勾选，不再显示圆点项目符号
                 let cb = ui
                     .checkbox(&mut it.enabled, "")
                     .on_hover_text(format!("状态：{}\n勾选启用，取消停用", txt));
                 if cb.changed() {
                     act.edited = true;
                 }
+                let row_w = ui.available_width();
                 let interval_w = interval_cell_width(ui, it.interval_ms);
                 let rest = 148.0 + interval_w;
                 let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(34.0);
