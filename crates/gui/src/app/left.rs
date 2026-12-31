@@ -273,12 +273,25 @@ impl GetLogApp {
                         } else {
                             ("打开串口", theme::PRIMARY, Color32::WHITE)
                         };
-                        let btn = egui::Button::new(
-                            RichText::new(btn_label).size(13.0).strong().color(btn_fg),
-                        )
-                        .fill(btn_bg)
-                        .min_size(egui::vec2(full_w, 32.0));
-                        if ui.add(btn).clicked() {
+                        // 与右侧「发送」按钮一致的样式：固定宽度不随左栏宽度拉伸，文字在框内居中
+                        let mut port_clicked = false;
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(78.0, 31.0),
+                            Layout::top_down(Align::Center),
+                            |ui| {
+                                let btn = egui::Button::new(
+                                    RichText::new(btn_label).size(13.0).strong().color(btn_fg),
+                                )
+                                .fill(btn_bg)
+                                .corner_radius(6)
+                                .wrap_mode(egui::TextWrapMode::Extend)
+                                .min_size(egui::vec2(78.0, 31.0));
+                                if ui.add(btn).on_hover_text("打开或关闭串口连接").clicked() {
+                                    port_clicked = true;
+                                }
+                            },
+                        );
+                        if port_clicked {
                             self.connect_or_disconnect();
                         }
                         let mut auto_reconnect = self.config.port.auto_reconnect;
