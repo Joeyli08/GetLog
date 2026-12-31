@@ -18,7 +18,7 @@
 
 ### 便携版
 
-解压发布包到任意可写目录，双击 `GetLog.exe` 即可运行。当前版本 2.0.1，可在 [Releases](https://github.com/Joeyli08/GetLog/releases) 下载便携包。
+解压发布包到任意可写目录，双击 `GetLog.exe` 即可运行。当前版本 2.0.2，可在 [Releases](https://github.com/Joeyli08/GetLog/releases) 下载便携包。
 
 ### 源码构建
 
