@@ -114,7 +114,7 @@ fn inline_field(
                     .id(id)
                     .hint_text(hint_text)
                     .frame(focused)
-                    .desired_width((width - (side_margin * 2) as f32).max(1.0))
+                    .desired_width((width - (side_margin * 2) as f32).max(0.0))
                     .clip_text(true)
                     .font(font)
                     .vertical_align(Align::Center)
@@ -138,11 +138,17 @@ fn split_handle(
     min: f32,
     max: f32,
     default: f32,
+    shift: f32,
 ) -> egui::Response {
     let sp = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 0.0;
-    let (rect, _) =
-        ui.allocate_exact_size(egui::vec2(SPLIT_HANDLE_W, ROW_CONTENT_H), Sense::hover());
+    let mut rect =
+        egui::Rect::from_min_size(ui.cursor().min, egui::vec2(SPLIT_HANDLE_W, ROW_CONTENT_H));
+    if shift != 0.0 {
+        // 负偏移让分隔线贴近方框勾，同时内容输入框仍紧随分隔线
+        rect = rect.translate(egui::vec2(shift, 0.0));
+    }
+    ui.allocate_rect(rect, Sense::hover());
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     ui.spacing_mut().item_spacing.x = sp;
     if resp.dragged() {
@@ -1272,6 +1278,7 @@ fn preset_row_ui(
                     MIN_NAME_COL_W,
                     max_name,
                     70.0,
+                    -2.0 * (1.0 - (*name_pref / 20.0).clamp(0.0, 1.0)),
                 ));
                 if inline_field(
                     ui,
@@ -1381,6 +1388,12 @@ fn auto_row_ui(
                 let rest = 148.0 + interval_w;
                 let max_name = (row_w - 32.0 - SPLIT_HANDLE_W - rest).max(MIN_NAME_COL_W);
                 let name_w = (*name_pref).clamp(MIN_NAME_COL_W, max_name);
+                // 名称列收窄时同步压缩与方框勾的间距并左移分隔线，
+                // 使最窄状态下分隔线到方框勾左边缘的距离 = 方框勾左边缘到区块左边线的距离
+                let t = (name_w / 20.0).clamp(0.0, 1.0);
+                let gap = 5.0 * t;
+                let shift = -9.0 * (1.0 - t);
+                ui.spacing_mut().item_spacing.x = gap;
                 let content_w = (row_w - name_w - SPLIT_HANDLE_W - rest).max(32.0);
                 let name_id = ui.make_persistent_id(("auto_name", it.id.as_str()));
                 let content_id = ui.make_persistent_id(("auto_content", it.id.as_str()));
@@ -1405,6 +1418,7 @@ fn auto_row_ui(
                     MIN_NAME_COL_W,
                     max_name,
                     60.0,
+                    shift,
                 ));
                 if inline_field(
                     ui,
@@ -1507,6 +1521,10 @@ fn filter_row_ui(
                 let max_name =
                     (row_w - 18.0 - SPLIT_HANDLE_W - 40.0 - 18.0 - 15.0).max(MIN_NAME_COL_W);
                 let name_w = (*name_pref).clamp(MIN_NAME_COL_W, max_name);
+                let t = (name_w / 20.0).clamp(0.0, 1.0);
+                let gap = 5.0 * t;
+                let shift = -9.0 * (1.0 - t);
+                ui.spacing_mut().item_spacing.x = gap;
                 let name_id = ui.make_persistent_id(("filter_name", r.id.as_str()));
                 if inline_field(
                     ui,
@@ -1526,6 +1544,7 @@ fn filter_row_ui(
                     MIN_NAME_COL_W,
                     max_name,
                     78.0,
+                    shift,
                 ));
                 // 关键词色块：直接按设置的字色与填充色展示，点击可编辑
                 let kw = if r.keyword.is_empty() {

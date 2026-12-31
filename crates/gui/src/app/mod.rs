@@ -37,8 +37,8 @@ pub(crate) const RIGHT_DEFAULT_WIDTH: f32 = 416.0;
 /// 右栏三个区块（固定指令 / 自动发送 / 过滤器）的默认高度权重
 pub(crate) const CARD_WEIGHTS_DEFAULT: [f32; 3] = [2.75, 1.5, 1.5];
 pub(crate) const RIGHT_MIN_WIDTH: f32 = 252.0;
-/// 名称列可拖到的最小宽度：紧挨圆点/方框勾但仍保留间隙
-pub(crate) const MIN_NAME_COL_W: f32 = 4.0;
+/// 名称列可拖到的最小宽度：完全收起，分割线与圆点/方框勾保持与左边距相同的间隙
+pub(crate) const MIN_NAME_COL_W: f32 = 0.0;
 /// 中栏最小宽度：保证「当前会话」四个字完整可见（含中栏左右内边距与左右停靠时的分割条）
 pub(crate) const MIN_CENTER_WIDTH: f32 = 104.0;
 /// 当前会话标题栏统一行高：左右所有控件都占满这一高度，保证中心线严格对齐
