@@ -1539,9 +1539,6 @@ fn normalize_auto_items(items: Vec<AutoSendItem>) -> Vec<AutoSendItem> {
             if item.interval_ms < MIN_INTERVAL_MS {
                 item.interval_ms = MIN_INTERVAL_MS;
             }
-            if item.name.trim().is_empty() {
-                item.name = "指令".to_string();
-            }
             item.order = idx as i32;
             item
         })

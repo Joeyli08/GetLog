@@ -5,10 +5,8 @@ use std::thread;
 use std::time::Instant;
 
 use egui::{Align, Align2, Color32, CursorIcon, Layout, Margin, RichText, Sense, Stroke};
-use getlog_core::autosend::AutoSendItem;
 use getlog_core::config::{ConfigPatch, DisplayConfig, FilterConfig, HighlightRule, LogConfig};
 use getlog_core::models::{FilterMode, LogSplitMode, SendFormat, TextEncoding, TimestampFormat};
-use getlog_core::preset::PresetCommand;
 
 use super::{BgMsg, ColorTarget, CustomColor, FilterEdit, GetLogApp};
 use crate::theme;
@@ -18,8 +16,8 @@ impl GetLogApp {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.show_settings = false;
             self.show_about = false;
-            self.show_auto_add = false;
-            self.show_preset_add = false;
+            self.auto_edit = None;
+            self.preset_edit = None;
             self.filter_edit = None;
             self.show_rename = false;
             self.import_dialog = None;
@@ -27,8 +25,8 @@ impl GetLogApp {
         self.settings_window(ctx);
         self.about_window(ctx);
         self.import_window(ctx);
-        self.auto_add_window(ctx);
-        self.preset_add_window(ctx);
+        self.auto_edit_window(ctx);
+        self.preset_edit_window(ctx);
         self.filter_edit_window(ctx);
         self.rename_window(ctx);
     }
@@ -688,13 +686,17 @@ impl GetLogApp {
         self.show_about = open && !close;
     }
 
-    fn auto_add_window(&mut self, ctx: &egui::Context) {
-        if !self.show_auto_add {
+    fn auto_edit_window(&mut self, ctx: &egui::Context) {
+        let Some(mut edit) = self.auto_edit.take() else {
+            return;
+        };
+        if edit.index >= self.auto_draft.len() {
             return;
         }
         let mut open = true;
-        let mut add = false;
-        egui::Window::new("添加自动发送")
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("编辑自动发送")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -709,7 +711,7 @@ impl GetLogApp {
                         .color(theme::MUTED),
                 );
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.auto_add.name)
+                    egui::TextEdit::singleline(&mut edit.draft.name)
                         .hint_text("例如 开机指令")
                         .desired_width(f32::INFINITY),
                 );
@@ -721,7 +723,7 @@ impl GetLogApp {
                         .color(theme::MUTED),
                 );
                 ui.add(
-                    egui::TextEdit::multiline(&mut self.auto_add.content)
+                    egui::TextEdit::multiline(&mut edit.draft.content)
                         .hint_text("AT+RST\\r\\n")
                         .desired_rows(3)
                         .desired_width(f32::INFINITY)
@@ -734,15 +736,15 @@ impl GetLogApp {
                         combo_cell(ui, 180.0, |ui| {
                             egui::ComboBox::from_id_salt("am_format")
                                 .width(180.0)
-                                .selected_text(send_format_label(self.auto_add.format))
+                                .selected_text(send_format_label(edit.draft.format))
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
-                                        &mut self.auto_add.format,
+                                        &mut edit.draft.format,
                                         SendFormat::Text,
                                         "文本",
                                     );
                                     ui.selectable_value(
-                                        &mut self.auto_add.format,
+                                        &mut edit.draft.format,
                                         SendFormat::Hex,
                                         "HEX",
                                     );
@@ -753,7 +755,7 @@ impl GetLogApp {
                         form_label(ui, 140.0, "发送间隔（ms）");
                         control_cell(ui, 140.0, |ui| {
                             ui.add(
-                                egui::DragValue::new(&mut self.auto_add.interval)
+                                egui::DragValue::new(&mut edit.draft.interval)
                                     .range(10..=600_000)
                                     .speed(10.0),
                             );
@@ -763,7 +765,7 @@ impl GetLogApp {
                         form_label(ui, 140.0, "发送次数（0=不限）");
                         control_cell(ui, 140.0, |ui| {
                             ui.add(
-                                egui::DragValue::new(&mut self.auto_add.repeat)
+                                egui::DragValue::new(&mut edit.draft.repeat)
                                     .range(0..=999_999)
                                     .speed(1.0),
                             );
@@ -775,7 +777,7 @@ impl GetLogApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("添加")
+                                RichText::new("保存")
                                     .size(13.0)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -785,40 +787,51 @@ impl GetLogApp {
                         )
                         .clicked()
                     {
-                        add = true;
+                        save = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("取消").min_size(egui::vec2(68.0, 30.0)))
+                        .clicked()
+                    {
+                        cancel = true;
                     }
                 });
             });
-        self.show_auto_add = open && !add;
-        if add {
-            let content = super::unesc_ctrl(&self.auto_add.content);
+        if save {
+            let content = super::unesc_ctrl(&edit.draft.content);
             if content.is_empty() {
                 self.toast("请填写发送内容");
-                self.show_auto_add = true;
+                self.auto_edit = Some(edit);
                 return;
             }
-            let mut item = AutoSendItem::new(self.auto_add.name.trim().to_string(), content);
-            item.format = self.auto_add.format;
-            item.line_ending = None;
-            item.interval_ms = self.auto_add.interval.max(10);
-            item.repeat = self.auto_add.repeat;
-            item.order = self.auto_draft.len() as i32;
-            item.content = super::esc_ctrl(&item.content);
-            self.auto_draft.push(item);
+            if let Some(it) = self.auto_draft.get_mut(edit.index) {
+                it.name = edit.draft.name.trim().to_string();
+                it.content = super::esc_ctrl(&content);
+                it.format = edit.draft.format;
+                it.interval_ms = edit.draft.interval.max(10);
+                it.repeat = edit.draft.repeat;
+            }
             self.auto_dirty_at = Some(Instant::now());
             self.save_auto_draft();
-            self.show_auto_add = false;
-            self.toast("已添加自动发送");
+            self.toast("已保存自动发送");
+            return;
+        }
+        if open && !cancel {
+            self.auto_edit = Some(edit);
         }
     }
 
-    fn preset_add_window(&mut self, ctx: &egui::Context) {
-        if !self.show_preset_add {
+    fn preset_edit_window(&mut self, ctx: &egui::Context) {
+        let Some(mut edit) = self.preset_edit.take() else {
+            return;
+        };
+        if edit.index >= self.preset_draft.len() {
             return;
         }
         let mut open = true;
-        let mut add = false;
-        egui::Window::new("添加固定指令")
+        let mut save = false;
+        let mut cancel = false;
+        egui::Window::new("编辑固定指令")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -833,7 +846,7 @@ impl GetLogApp {
                         .color(theme::MUTED),
                 );
                 ui.add(
-                    egui::TextEdit::singleline(&mut self.preset_add.title)
+                    egui::TextEdit::singleline(&mut edit.draft.title)
                         .hint_text("例如 AT")
                         .desired_width(f32::INFINITY),
                 );
@@ -845,7 +858,7 @@ impl GetLogApp {
                         .color(theme::MUTED),
                 );
                 ui.add(
-                    egui::TextEdit::multiline(&mut self.preset_add.content)
+                    egui::TextEdit::multiline(&mut edit.draft.content)
                         .hint_text("AT")
                         .desired_rows(3)
                         .desired_width(f32::INFINITY)
@@ -858,15 +871,15 @@ impl GetLogApp {
                         combo_cell(ui, 180.0, |ui| {
                             egui::ComboBox::from_id_salt("pm_format")
                                 .width(180.0)
-                                .selected_text(send_format_label(self.preset_add.format))
+                                .selected_text(send_format_label(edit.draft.format))
                                 .show_ui(ui, |ui| {
                                     ui.selectable_value(
-                                        &mut self.preset_add.format,
+                                        &mut edit.draft.format,
                                         SendFormat::Text,
                                         "文本",
                                     );
                                     ui.selectable_value(
-                                        &mut self.preset_add.format,
+                                        &mut edit.draft.format,
                                         SendFormat::Hex,
                                         "HEX",
                                     );
@@ -877,7 +890,7 @@ impl GetLogApp {
                         form_label(ui, 140.0, "发送前延时（ms）");
                         control_cell(ui, 140.0, |ui| {
                             ui.add(
-                                egui::DragValue::new(&mut self.preset_add.delay_ms)
+                                egui::DragValue::new(&mut edit.draft.delay_ms)
                                     .range(0..=60_000)
                                     .speed(10.0),
                             );
@@ -889,7 +902,7 @@ impl GetLogApp {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new("添加")
+                                RichText::new("保存")
                                     .size(13.0)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -899,30 +912,36 @@ impl GetLogApp {
                         )
                         .clicked()
                     {
-                        add = true;
+                        save = true;
+                    }
+                    if ui
+                        .add(egui::Button::new("取消").min_size(egui::vec2(68.0, 30.0)))
+                        .clicked()
+                    {
+                        cancel = true;
                     }
                 });
             });
-        self.show_preset_add = open && !add;
-        if add {
-            let title = self.preset_add.title.trim().to_string();
-            let content = super::unesc_ctrl(self.preset_add.content.trim());
+        if save {
+            let content = super::esc_ctrl(&super::unesc_ctrl(edit.draft.content.trim()));
             if content.is_empty() {
                 self.toast("请填写发送内容");
-                self.show_preset_add = true;
+                self.preset_edit = Some(edit);
                 return;
             }
-            let mut p = PresetCommand::new(title, content);
-            p.format = self.preset_add.format;
-            p.delay_ms = self.preset_add.delay_ms;
-            p.order = self.preset_draft.len() as i32;
-            p.pinned = true;
-            p.content = super::esc_ctrl(&p.content);
-            self.preset_draft.push(p);
+            if let Some(p) = self.preset_draft.get_mut(edit.index) {
+                p.title = edit.draft.title.trim().to_string();
+                p.content = content;
+                p.format = edit.draft.format;
+                p.delay_ms = edit.draft.delay_ms;
+            }
             self.preset_dirty_at = Some(Instant::now());
             self.save_preset_draft(false);
-            self.show_preset_add = false;
-            self.toast("已添加固定指令");
+            self.toast("已保存固定指令");
+            return;
+        }
+        if open && !cancel {
+            self.preset_edit = Some(edit);
         }
     }
 

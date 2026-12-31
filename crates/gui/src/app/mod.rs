@@ -226,15 +226,16 @@ pub struct GetLogApp {
     pub filter_dirty_at: Option<Instant>,
     pub preset_draft: Vec<PresetCommand>,
     pub preset_dirty_at: Option<Instant>,
+    /// 新建条目后待聚焦的内容输入框所属条目 id
+    pub preset_focus: Option<String>,
+    pub auto_focus: Option<String>,
 
     // 弹窗
     pub show_settings: bool,
     pub show_about: bool,
     pub settings: SettingsDraft,
-    pub show_auto_add: bool,
-    pub auto_add: AutoAddDraft,
-    pub show_preset_add: bool,
-    pub preset_add: PresetAddDraft,
+    pub preset_edit: Option<PresetEdit>,
+    pub auto_edit: Option<AutoEdit>,
     pub filter_edit: Option<FilterEdit>,
     pub show_rename: bool,
     pub rename_draft: RenameDraft,
@@ -289,6 +290,7 @@ impl SettingsDraft {
     }
 }
 
+#[derive(Clone)]
 pub struct AutoAddDraft {
     pub name: String,
     pub content: String,
@@ -309,6 +311,7 @@ impl Default for AutoAddDraft {
     }
 }
 
+#[derive(Clone)]
 pub struct PresetAddDraft {
     pub title: String,
     pub content: String,
@@ -388,6 +391,18 @@ pub struct CustomColor {
     pub s: f32,
     pub v: f32,
     pub original: String,
+}
+
+/// 固定指令编辑弹窗状态
+pub struct PresetEdit {
+    pub index: usize,
+    pub draft: PresetAddDraft,
+}
+
+/// 自动发送编辑弹窗状态
+pub struct AutoEdit {
+    pub index: usize,
+    pub draft: AutoAddDraft,
 }
 
 /// 过滤规则弹窗：index=None 表示新增，Some(i) 表示修改第 i 条
@@ -546,13 +561,13 @@ impl GetLogApp {
             filter_dirty_at: None,
             preset_draft,
             preset_dirty_at: None,
+            preset_focus: None,
+            auto_focus: None,
             show_settings: false,
             show_about: false,
             settings,
-            show_auto_add: false,
-            auto_add: AutoAddDraft::default(),
-            show_preset_add: false,
-            preset_add: PresetAddDraft::default(),
+            preset_edit: None,
+            auto_edit: None,
             filter_edit: None,
             show_rename: false,
             rename_draft: RenameDraft::default(),

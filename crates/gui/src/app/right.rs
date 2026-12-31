@@ -7,7 +7,8 @@ use egui::{Align, Color32, CursorIcon, Layout, Margin, RichText, Sense, Shape, S
 use getlog_core::autosend::AutoSendItem;
 
 use super::{
-    FilterDraft, FilterEdit, GetLogApp, PANEL_GAP, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, WINDOW_PAD,
+    AutoAddDraft, AutoEdit, FilterDraft, FilterEdit, GetLogApp, PresetAddDraft, PresetEdit,
+    PANEL_GAP, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, WINDOW_PAD,
 };
 use crate::theme;
 
@@ -59,6 +60,23 @@ struct RowAction {
     send: bool,
     delete: bool,
     open: bool,
+    open_edit: bool,
+}
+
+/// 判断本帧是否在指定行区域内发生左键双击
+fn row_double_clicked(ui: &egui::Ui, rect: egui::Rect) -> bool {
+    let hit = ui.input(|i| {
+        i.pointer
+            .button_double_clicked(egui::PointerButton::Primary)
+            && i.pointer
+                .interact_pos()
+                .is_some_and(|pos| rect.contains(pos))
+    });
+    if hit {
+        // 双击打开编辑弹窗时释放行内文本框焦点，避免弹窗关闭后残留输入框边框
+        ui.memory_mut(|m| m.stop_text_input());
+    }
+    hit
 }
 
 /// 在固定高度行内按指定宽度放置控件：宽度撑满单元格，垂直方向始终以行中心线居中。
@@ -496,7 +514,10 @@ impl GetLogApp {
         let list_h = (height - footer_h).max(20.0);
         let mut send_id: Option<String> = None;
         let mut delete_idx: Option<usize> = None;
+        let mut edit_idx: Option<usize> = None;
         let mut edited = false;
+        let focus_id = self.preset_focus.take();
+        let mut focus_used = false;
         {
             let draft = &mut self.preset_draft;
             let make_scroll = || {
@@ -522,7 +543,11 @@ impl GetLogApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     for i in range {
                         let p = &mut draft[i];
-                        let act = preset_row_ui(ui, p);
+                        let focus = focus_id.as_deref() == Some(p.id.as_str());
+                        if focus {
+                            focus_used = true;
+                        }
+                        let act = preset_row_ui(ui, p, focus);
                         if act.edited {
                             edited = true;
                         }
@@ -531,6 +556,9 @@ impl GetLogApp {
                         }
                         if act.delete {
                             delete_idx = Some(i);
+                        }
+                        if act.open_edit {
+                            edit_idx = Some(i);
                         }
                     }
                 });
@@ -538,7 +566,11 @@ impl GetLogApp {
                 make_scroll().show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for (i, p) in draft.iter_mut().enumerate() {
-                        let act = preset_row_ui(ui, p);
+                        let focus = focus_id.as_deref() == Some(p.id.as_str());
+                        if focus {
+                            focus_used = true;
+                        }
+                        let act = preset_row_ui(ui, p, focus);
                         if act.edited {
                             edited = true;
                         }
@@ -548,7 +580,26 @@ impl GetLogApp {
                         if act.delete {
                             delete_idx = Some(i);
                         }
+                        if act.open_edit {
+                            edit_idx = Some(i);
+                        }
                     }
+                });
+            }
+        }
+        if focus_id.is_some() && !focus_used {
+            self.preset_focus = focus_id;
+        }
+        if let Some(i) = edit_idx {
+            if let Some(p) = self.preset_draft.get(i) {
+                self.preset_edit = Some(PresetEdit {
+                    index: i,
+                    draft: PresetAddDraft {
+                        title: p.title.clone(),
+                        content: p.content.clone(),
+                        format: p.format,
+                        delay_ms: p.delay_ms,
+                    },
                 });
             }
         }
@@ -570,8 +621,13 @@ impl GetLogApp {
                 )
                 .clicked()
             {
-                self.preset_add = super::PresetAddDraft::default();
-                self.show_preset_add = true;
+                let mut p = getlog_core::preset::PresetCommand::new(String::new(), String::new());
+                p.order = self.preset_draft.len() as i32;
+                let id = p.id.clone();
+                self.preset_draft.push(p);
+                self.preset_dirty_at = Some(Instant::now());
+                self.save_preset_draft(false);
+                self.preset_focus = Some(id);
             }
             if ui
                 .add(
@@ -610,6 +666,9 @@ impl GetLogApp {
         let mut send_id: Option<String> = None;
         let mut edited = false;
         let mut delete_idx: Option<usize> = None;
+        let mut edit_idx: Option<usize> = None;
+        let focus_id = self.auto_focus.take();
+        let mut focus_used = false;
         {
             let running = self.auto_status.running;
             // 状态查找改为哈希表，避免条目多时每行线性扫描（O(n²)）
@@ -639,7 +698,11 @@ impl GetLogApp {
                     for i in range {
                         let it = &mut draft[i];
                         let st = status_map.get(it.id.as_str()).copied();
-                        let act = auto_row_ui(ui, it, st, running);
+                        let focus = focus_id.as_deref() == Some(it.id.as_str());
+                        if focus {
+                            focus_used = true;
+                        }
+                        let act = auto_row_ui(ui, it, st, running, focus);
                         if act.edited {
                             edited = true;
                         }
@@ -648,6 +711,9 @@ impl GetLogApp {
                         }
                         if act.delete {
                             delete_idx = Some(i);
+                        }
+                        if act.open_edit {
+                            edit_idx = Some(i);
                         }
                     }
                 });
@@ -656,7 +722,11 @@ impl GetLogApp {
                     ui.spacing_mut().item_spacing.y = 6.0;
                     for (i, it) in draft.iter_mut().enumerate() {
                         let st = status_map.get(it.id.as_str()).copied();
-                        let act = auto_row_ui(ui, it, st, running);
+                        let focus = focus_id.as_deref() == Some(it.id.as_str());
+                        if focus {
+                            focus_used = true;
+                        }
+                        let act = auto_row_ui(ui, it, st, running, focus);
                         if act.edited {
                             edited = true;
                         }
@@ -666,11 +736,31 @@ impl GetLogApp {
                         if act.delete {
                             delete_idx = Some(i);
                         }
+                        if act.open_edit {
+                            edit_idx = Some(i);
+                        }
                     }
                 });
             }
         }
 
+        if focus_id.is_some() && !focus_used {
+            self.auto_focus = focus_id;
+        }
+        if let Some(i) = edit_idx {
+            if let Some(it) = self.auto_draft.get(i) {
+                self.auto_edit = Some(AutoEdit {
+                    index: i,
+                    draft: AutoAddDraft {
+                        name: it.name.clone(),
+                        content: it.content.clone(),
+                        format: it.format,
+                        interval: it.interval_ms,
+                        repeat: it.repeat,
+                    },
+                });
+            }
+        }
         if edited {
             self.auto_dirty_at = Some(Instant::now());
         }
@@ -698,8 +788,13 @@ impl GetLogApp {
                 )
                 .clicked()
             {
-                self.auto_add = super::AutoAddDraft::default();
-                self.show_auto_add = true;
+                let mut it = AutoSendItem::new(String::new(), String::new());
+                it.order = self.auto_draft.len() as i32;
+                let id = it.id.clone();
+                self.auto_draft.push(it);
+                self.auto_dirty_at = Some(Instant::now());
+                self.save_auto_draft();
+                self.auto_focus = Some(id);
             }
             if ui
                 .add(
@@ -965,9 +1060,13 @@ impl GetLogApp {
 }
 
 /// 固定指令单条：每条一个独立圆角卡片，空名称/空内容只显示灰色占位文字
-fn preset_row_ui(ui: &mut egui::Ui, p: &mut getlog_core::preset::PresetCommand) -> RowAction {
+fn preset_row_ui(
+    ui: &mut egui::Ui,
+    p: &mut getlog_core::preset::PresetCommand,
+    focus: bool,
+) -> RowAction {
     let mut act = RowAction::default();
-    theme::item_frame().show(ui, |ui| {
+    let frame = theme::item_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), ROW_CONTENT_H),
@@ -980,6 +1079,9 @@ fn preset_row_ui(ui: &mut egui::Ui, p: &mut getlog_core::preset::PresetCommand) 
                 let content_w = (row_w - name_w - fmt_w - 38.0 - 18.0 - 22.0).max(32.0);
                 let name_id = ui.make_persistent_id(("preset_name", p.id.as_str()));
                 let content_id = ui.make_persistent_id(("preset_content", p.id.as_str()));
+                if focus {
+                    ui.memory_mut(|m| m.request_focus(content_id));
+                }
                 if inline_field(
                     ui,
                     name_id,
@@ -1041,6 +1143,12 @@ fn preset_row_ui(ui: &mut egui::Ui, p: &mut getlog_core::preset::PresetCommand) 
             },
         );
     });
+    if focus {
+        ui.scroll_to_rect(frame.response.rect, Some(Align::Center));
+    }
+    if row_double_clicked(ui, frame.response.rect) && !act.send && !act.delete {
+        act.open_edit = true;
+    }
     act
 }
 
@@ -1050,9 +1158,10 @@ fn auto_row_ui(
     it: &mut AutoSendItem,
     st: Option<(u32, bool)>,
     running: bool,
+    focus: bool,
 ) -> RowAction {
     let mut act = RowAction::default();
-    theme::item_frame().show(ui, |ui| {
+    let frame = theme::item_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), ROW_CONTENT_H),
@@ -1090,6 +1199,9 @@ fn auto_row_ui(
                 let content_w = (row_w - name_w - 194.0).max(32.0);
                 let name_id = ui.make_persistent_id(("auto_name", it.id.as_str()));
                 let content_id = ui.make_persistent_id(("auto_content", it.id.as_str()));
+                if focus {
+                    ui.memory_mut(|m| m.request_focus(content_id));
+                }
                 if inline_field(
                     ui,
                     name_id,
@@ -1167,13 +1279,19 @@ fn auto_row_ui(
             },
         );
     });
+    if focus {
+        ui.scroll_to_rect(frame.response.rect, Some(Align::Center));
+    }
+    if row_double_clicked(ui, frame.response.rect) && !act.send && !act.delete {
+        act.open_edit = true;
+    }
     act
 }
 
 /// 过滤器单条：每条一个独立圆角卡片，关键词按字色/填充色展示
 fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) -> RowAction {
     let mut act = RowAction::default();
-    theme::item_frame().show(ui, |ui| {
+    let frame = theme::item_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), ROW_CONTENT_H),
@@ -1241,6 +1359,9 @@ fn filter_row_ui(ui: &mut egui::Ui, r: &mut getlog_core::config::HighlightRule) 
             },
         );
     });
+    if row_double_clicked(ui, frame.response.rect) && !act.delete {
+        act.open = true;
+    }
     act
 }
 
