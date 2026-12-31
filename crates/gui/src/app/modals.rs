@@ -663,7 +663,7 @@ impl GetLogApp {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(
-                    RichText::new("名称")
+                    RichText::new("名称（可选）")
                         .size(11.5)
                         .strong()
                         .color(theme::MUTED),
@@ -766,14 +766,7 @@ impl GetLogApp {
                 self.show_auto_add = true;
                 return;
             }
-            let mut item = AutoSendItem::new(
-                if self.auto_add.name.trim().is_empty() {
-                    "指令".to_string()
-                } else {
-                    self.auto_add.name.trim().to_string()
-                },
-                content,
-            );
+            let mut item = AutoSendItem::new(self.auto_add.name.trim().to_string(), content);
             item.format = self.auto_add.format;
             item.line_ending = None;
             item.interval_ms = self.auto_add.interval.max(10);
@@ -803,7 +796,7 @@ impl GetLogApp {
             .show(ctx, |ui| {
                 ui.set_width(410.0);
                 ui.label(
-                    RichText::new("名称")
+                    RichText::new("名称（可选）")
                         .size(11.5)
                         .strong()
                         .color(theme::MUTED),
@@ -889,8 +882,8 @@ impl GetLogApp {
         if add {
             let title = self.preset_add.title.trim().to_string();
             let content = super::unesc_ctrl(self.preset_add.content.trim());
-            if title.is_empty() || content.is_empty() {
-                self.toast("请填写名称与发送内容");
+            if content.is_empty() {
+                self.toast("请填写发送内容");
                 self.show_preset_add = true;
                 return;
             }
@@ -1086,16 +1079,10 @@ impl GetLogApp {
                     r.background = edit.draft.background.clone();
                     r.regex = edit.draft.regex;
                     r.case_sensitive = edit.draft.case_sensitive;
-                    if r.name.trim().is_empty() {
-                        r.name = kw.clone();
-                    }
                 }
                 self.toast("已保存过滤关键词");
             } else {
-                let mut name = edit.draft.name.trim().to_string();
-                if name.is_empty() {
-                    name = kw.clone();
-                }
+                let name = edit.draft.name.trim().to_string();
                 self.filter_draft.push(HighlightRule {
                     id: getlog_core::preset::new_id(),
                     name,
@@ -1258,6 +1245,9 @@ impl GetLogApp {
             return;
         }
         let msg = msg.clone();
+        // 提示条按内容自适应宽度：窗口够宽时单行显示，超过窗口可用宽度时再换行
+        let font = egui::FontId::proportional(12.5);
+        let max_text_w = (ctx.screen_rect().width() - 28.0 * 2.0 - 16.0).max(80.0);
         egui::Area::new(egui::Id::new("toast"))
             .order(egui::Order::Tooltip)
             .anchor(Align2::CENTER_BOTTOM, [0.0, -20.0])
@@ -1268,7 +1258,14 @@ impl GetLogApp {
                     .corner_radius(11)
                     .inner_margin(Margin::symmetric(14, 8))
                     .show(ui, |ui| {
-                        ui.label(RichText::new(msg).size(12.5).color(Color32::WHITE));
+                        let galley = ui.painter().layout(
+                            msg.clone(),
+                            font.clone(),
+                            Color32::WHITE,
+                            max_text_w,
+                        );
+                        let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                        ui.painter().galley(rect.min, galley, Color32::WHITE);
                     });
             });
     }
