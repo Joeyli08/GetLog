@@ -974,7 +974,7 @@ impl GetLogApp {
 
     // ---------- 过滤器：每条仅占一行，整体用圆角矩形框分隔，关键词按字色 / 填充色展示 ----------
     fn filter_body(&mut self, ui: &mut egui::Ui, height: f32) {
-        let footer_h = footer_height(ui, &["添加", "导入", "导出"]);
+        let footer_h = footer_height(ui, &["添加", "导入", "导出", "清空"]);
         let list_h = (height - footer_h).max(20.0);
         let mut edited = false;
         let mut delete_idx: Option<usize> = None;
@@ -1092,6 +1092,18 @@ impl GetLogApp {
                 .clicked()
             {
                 self.export_filter_file();
+            }
+            if ui
+                .add(
+                    egui::Button::new(RichText::new("清空").size(12.0))
+                        .min_size(egui::vec2(0.0, 24.0)),
+                )
+                .clicked()
+            {
+                self.filter_draft.clear();
+                self.filter_dirty_at = None;
+                self.save_filter_draft();
+                self.toast("已清空过滤器");
             }
         });
     }
