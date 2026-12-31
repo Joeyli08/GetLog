@@ -105,21 +105,6 @@ pub struct AutoSendStatus {
     pub items: Vec<AutoSendItemStatus>,
 }
 
-/// 根据指令内容生成默认名称（首行、去空白，过长截断）
-pub(crate) fn default_name(content: &str) -> String {
-    let first = content
-        .lines()
-        .map(|l| l.trim())
-        .find(|l| !l.is_empty())
-        .unwrap_or("指令");
-    let cleaned: String = first.chars().filter(|c| !c.is_control()).take(24).collect();
-    if cleaned.is_empty() {
-        "指令".to_string()
-    } else {
-        cleaned
-    }
-}
-
 /// 解析 send_list.json，返回待导入的自动发送条目（兼容 `delay` / `interval_ms`）
 pub fn parse_send_list(data: &str, interval_ms: u64) -> Result<Vec<AutoSendItem>> {
     crate::transfer::parse_auto_send(data, interval_ms)
@@ -145,11 +130,11 @@ mod tests {
         let items = parse_send_list(raw, 500).unwrap();
         assert_eq!(items.len(), 3);
         assert_eq!(items[0].content, "mac\r\n");
-        assert_eq!(items[0].name, "mac");
+        assert_eq!(items[0].name, "");
         assert_eq!(items[0].interval_ms, 500);
         assert_eq!(items[0].line_ending, Some(LineEnding::None));
         assert!(items[0].enabled);
-        assert_eq!(items[1].name, "AT+BLESCANENABLE=0");
+        assert_eq!(items[1].name, "");
     }
 
     #[test]

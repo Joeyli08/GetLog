@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::autosend::{default_name, AutoSendItem, MAX_INTERVAL_MS, MIN_INTERVAL_MS};
+use crate::autosend::{AutoSendItem, MAX_INTERVAL_MS, MIN_INTERVAL_MS};
 use crate::error::{CoreError, Result};
 use crate::models::{LineEnding, SendFormat};
 use crate::preset::{new_id, PresetCommand};
@@ -188,7 +188,8 @@ pub fn parse_auto_send_with_raw(
         if text.is_empty() {
             continue;
         }
-        let name = entry_title(obj).unwrap_or_else(|| default_name(&text));
+        // 导入数据未提供名称时保持为空，不再用指令内容充当名称
+        let name = entry_title(obj).unwrap_or_default();
         let interval = obj
             .get("delay")
             .or_else(|| obj.get("interval_ms"))
@@ -254,7 +255,8 @@ pub fn parse_presets_with_raw(data: &str) -> Result<(Vec<PresetCommand>, RawDoc)
         if text.is_empty() {
             continue;
         }
-        let title = entry_title(obj).unwrap_or_else(|| default_name(&text));
+        // 导入数据未提供名称时保持为空，不再用指令内容充当名称
+        let title = entry_title(obj).unwrap_or_default();
         let delay = obj
             .get("delay")
             .or_else(|| obj.get("delay_ms"))
@@ -518,12 +520,12 @@ mod tests {
         let (presets, raw) = parse_presets_with_raw(AUTO_SAMPLE).unwrap();
         assert_eq!(presets.len(), 2);
         assert_eq!(presets[0].content, "mac\r\n");
-        assert_eq!(presets[0].title, "mac");
+        assert_eq!(presets[0].title, "");
         assert_eq!(render_preset_preserving(&presets, Some(&raw)), AUTO_SAMPLE);
         let fresh = render_preset_preserving(&presets, None);
         let value: Value = serde_json::from_str(&fresh).unwrap();
         assert_eq!(value[0]["text"], "mac\r\n");
-        assert_eq!(value[0]["name"], "mac");
+        assert!(value[0].get("name").is_none());
         assert!(value[0].get("content").is_none());
         assert!(value[0].get("group").is_none());
         assert_eq!(value[0]["delay"], 0);

@@ -1150,10 +1150,10 @@ fn preset_row_ui(
                     ui,
                     name_id,
                     &mut p.title,
-                    "名称",
+                    "",
                     name_w,
                     egui::FontId::proportional(12.0),
-                    "名称",
+                    "名称（可选）",
                 ) {
                     act.edited = true;
                 }
@@ -1286,10 +1286,10 @@ fn auto_row_ui(
                     ui,
                     name_id,
                     &mut it.name,
-                    "名称",
+                    "",
                     name_w,
                     egui::FontId::proportional(12.0),
-                    "名称",
+                    "名称（可选）",
                 ) {
                     act.edited = true;
                 }
@@ -1406,10 +1406,10 @@ fn filter_row_ui(
                     ui,
                     name_id,
                     &mut r.name,
-                    "名称",
+                    "",
                     name_w,
                     egui::FontId::proportional(12.0),
-                    "名称",
+                    "名称（可选）",
                 ) {
                     act.edited = true;
                 }
