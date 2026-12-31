@@ -8,7 +8,7 @@ use getlog_core::autosend::AutoSendItem;
 
 use super::{
     AutoAddDraft, AutoEdit, FilterDraft, FilterEdit, GetLogApp, PresetAddDraft, PresetEdit,
-    PANEL_GAP, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, WINDOW_PAD,
+    CARD_WEIGHTS_DEFAULT, PANEL_GAP, RIGHT_DEFAULT_WIDTH, RIGHT_MIN_WIDTH, WINDOW_PAD,
 };
 use crate::theme;
 
@@ -331,10 +331,11 @@ impl GetLogApp {
 
                                 // 三个独立圆角框的高度分配（折叠后同样是一个圆角矩形）
                                 let rem = (ui.available_height() - 12.0).max(180.0);
+                                let weights = self.card_weights;
                                 let open_w = [
-                                    if self.acc_preset { 2.75_f32 } else { 0.0 },
-                                    if self.acc_auto { 1.5 } else { 0.0 },
-                                    if self.acc_filter { 1.5 } else { 0.0 },
+                                    if self.acc_preset { weights[0] } else { 0.0 },
+                                    if self.acc_auto { weights[1] } else { 0.0 },
+                                    if self.acc_filter { weights[2] } else { 0.0 },
                                 ];
                                 let total_w: f32 = open_w.iter().sum();
                                 let min_card = CARD_PAD + (HEADER_H - 4.0) + 20.0 + 30.0;
@@ -347,71 +348,125 @@ impl GetLogApp {
                                         }
                                     }
                                 }
+                                let mut card_rects = [egui::Rect::NOTHING; 3];
                                 let body_extra =
                                     |h: f32| (h - CARD_PAD - (HEADER_H - 4.0) - 12.0).max(20.0);
 
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), hs[0]),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        section_frame().show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            self.acc_header(
-                                                ui,
-                                                0,
-                                                "固定指令",
-                                                self.preset_draft.len(),
-                                                "",
-                                            );
-                                            if self.acc_preset {
-                                                let bh = body_extra(hs[0]);
-                                                self.preset_body(ui, bh);
-                                            }
-                                        });
-                                    },
-                                );
+                                card_rects[0] = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), hs[0]),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            section_frame().show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                self.acc_header(
+                                                    ui,
+                                                    0,
+                                                    "固定指令",
+                                                    self.preset_draft.len(),
+                                                    "",
+                                                );
+                                                if self.acc_preset {
+                                                    let bh = body_extra(hs[0]);
+                                                    self.preset_body(ui, bh);
+                                                }
+                                            });
+                                        },
+                                    )
+                                    .response
+                                    .rect;
                                 ui.add_space(CARD_GAP);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), hs[1]),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        section_frame().show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            self.acc_header(
-                                                ui,
-                                                1,
-                                                "自动发送",
-                                                self.auto_draft.len(),
-                                                "",
-                                            );
-                                            if self.acc_auto {
-                                                let bh = body_extra(hs[1]);
-                                                self.auto_body(ui, bh);
-                                            }
-                                        });
-                                    },
-                                );
+                                card_rects[1] = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), hs[1]),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            section_frame().show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                self.acc_header(
+                                                    ui,
+                                                    1,
+                                                    "自动发送",
+                                                    self.auto_draft.len(),
+                                                    "",
+                                                );
+                                                if self.acc_auto {
+                                                    let bh = body_extra(hs[1]);
+                                                    self.auto_body(ui, bh);
+                                                }
+                                            });
+                                        },
+                                    )
+                                    .response
+                                    .rect;
                                 ui.add_space(CARD_GAP);
-                                ui.allocate_ui_with_layout(
-                                    egui::vec2(ui.available_width(), hs[2]),
-                                    Layout::top_down(Align::Min),
-                                    |ui| {
-                                        section_frame().show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            self.acc_header(
-                                                ui,
-                                                2,
-                                                "过滤器",
-                                                self.filter_draft.len(),
-                                                "",
-                                            );
-                                            if self.acc_filter {
-                                                let bh = body_extra(hs[2]);
-                                                self.filter_body(ui, bh);
-                                            }
-                                        });
-                                    },
-                                );
+                                card_rects[2] = ui
+                                    .allocate_ui_with_layout(
+                                        egui::vec2(ui.available_width(), hs[2]),
+                                        Layout::top_down(Align::Min),
+                                        |ui| {
+                                            section_frame().show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                self.acc_header(
+                                                    ui,
+                                                    2,
+                                                    "过滤器",
+                                                    self.filter_draft.len(),
+                                                    "",
+                                                );
+                                                if self.acc_filter {
+                                                    let bh = body_extra(hs[2]);
+                                                    self.filter_body(ui, bh);
+                                                }
+                                            });
+                                        },
+                                    )
+                                    .response
+                                    .rect;
+
+                                // 三个区块之间留白处可上下拖动：只调整相邻两个展开区块的高度
+                                for i in 0..2 {
+                                    if !(open_w[i] > 0.0 && open_w[i + 1] > 0.0) {
+                                        continue;
+                                    }
+                                    let (a, b) = (card_rects[i], card_rects[i + 1]);
+                                    if a == egui::Rect::NOTHING || b == egui::Rect::NOTHING {
+                                        continue;
+                                    }
+                                    let gap = egui::Rect::from_min_max(
+                                        egui::pos2(a.left(), a.bottom()),
+                                        egui::pos2(a.right(), b.top()),
+                                    );
+                                    if gap.height() <= 0.0 {
+                                        continue;
+                                    }
+                                    let resp = ui
+                                        .interact(
+                                            gap,
+                                            ui.id().with(("card_split", i)),
+                                            Sense::click_and_drag(),
+                                        )
+                                        .on_hover_cursor(CursorIcon::ResizeVertical);
+                                    if resp.dragged() {
+                                        let dy = resp.drag_delta().y;
+                                        // 以相邻两张卡片的最小高度为界限制本次拖动距离
+                                        let dy = dy.clamp(
+                                            min_card - hs[i],
+                                            (hs[i + 1] - min_card).max(min_card - hs[i]),
+                                        );
+                                        if total_w > 0.0 && extra > 0.0 {
+                                            let d = dy * total_w / extra;
+                                            let mut w = self.card_weights;
+                                            w[i] = (w[i] + d).max(0.0);
+                                            w[i + 1] = (w[i + 1] - d).max(0.0);
+                                            self.card_weights = w;
+                                        }
+                                    }
+                                    if resp.double_clicked() {
+                                        self.card_weights = CARD_WEIGHTS_DEFAULT;
+                                    }
+                                    resp.on_hover_text("上下拖动调整三个区块的高度，双击恢复默认");
+                                }
                             });
                     },
                 );

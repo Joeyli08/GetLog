@@ -34,6 +34,8 @@ pub(crate) const WINDOW_PAD: f32 = 10.0;
 pub(crate) const LEFT_DEFAULT_WIDTH: f32 = 274.0;
 pub(crate) const LEFT_MIN_WIDTH: f32 = 182.0;
 pub(crate) const RIGHT_DEFAULT_WIDTH: f32 = 416.0;
+/// 右栏三个区块（固定指令 / 自动发送 / 过滤器）的默认高度权重
+pub(crate) const CARD_WEIGHTS_DEFAULT: [f32; 3] = [2.75, 1.5, 1.5];
 pub(crate) const RIGHT_MIN_WIDTH: f32 = 252.0;
 /// 中栏最小宽度：保证「当前会话」四个字完整可见（含中栏左右内边距与左右停靠时的分割条）
 pub(crate) const MIN_CENTER_WIDTH: f32 = 104.0;
@@ -202,6 +204,8 @@ pub struct GetLogApp {
     pub acc_preset: bool,
     pub acc_auto: bool,
     pub acc_filter: bool,
+    /// 三个区块的高度权重，可通过区块之间的间隙上下拖动调整
+    pub card_weights: [f32; 3],
     /// 列表中名称列的统一宽度（可拖动名称与内容之间的分隔线调整，整列同步）
     pub preset_name_w: f32,
     pub auto_name_w: f32,
@@ -548,6 +552,7 @@ impl GetLogApp {
             acc_preset: true,
             acc_auto: true,
             acc_filter: true,
+            card_weights: CARD_WEIGHTS_DEFAULT,
             preset_name_w: 70.0,
             auto_name_w: 60.0,
             filter_name_w: 78.0,
