@@ -25,8 +25,8 @@ use crate::frame::{FrameConfig, Framer};
 use crate::highlight::HighlightMatcher;
 use crate::logger::{empty_status, LogWriter};
 use crate::models::{
-    ConnectionStatus, Direction, EngineEvent, LogFormat, LogFrame, LogStatus, PortInfo,
-    PortSettings, SendRequest, StoredFrame,
+    ConnectionStatus, Direction, EngineEvent, HighlightSpan, LogFormat, LogFrame, LogStatus,
+    PortInfo, PortSettings, SendRequest, StoredFrame,
 };
 use crate::port;
 use crate::preset::{new_id, PresetCommand};
@@ -70,6 +70,9 @@ struct RenderCache {
     /// 日志写入相关配置缓存，避免接收热路径每帧读取配置锁
     log_include_tx: bool,
     log_format: LogFormat,
+    /// 已显示帧的高亮冻结记录（帧 id -> 当时的文本与命中区间）。
+    /// 过滤规则的勾选变更只影响之后到达的新帧，历史帧保持原高亮，不回溯也不消失。
+    frozen_highlights: Arc<Mutex<HashMap<u64, (String, Vec<HighlightSpan>)>>>,
 }
 
 impl RenderCache {
@@ -80,7 +83,15 @@ impl RenderCache {
             highlight: HighlightMatcher::new(&cfg.highlights),
             log_include_tx: cfg.log.include_tx,
             log_format: cfg.log.format,
+            frozen_highlights: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// 规则变更重建匹配器时沿用已有帧的高亮冻结记录
+    fn rebuild(&self, cfg: &AppConfig) -> Self {
+        let mut next = Self::build(cfg);
+        next.frozen_highlights = self.frozen_highlights.clone();
+        next
     }
 }
 
@@ -812,7 +823,27 @@ fn render_stored_frame(stored: &StoredFrame, cache: &RenderCache, need_hex: bool
     let should_filter = stored.direction != Direction::System
         && (stored.direction == Direction::Rx || cache.display.filter_tx);
     let filtered_out = should_filter && cache.filter.is_filtered_prepared(&text, lower);
-    let highlights = cache.highlight.find_spans_prepared(&text, lower);
+    let highlights = {
+        let mut frozen = cache.frozen_highlights.lock().unwrap();
+        match frozen.get(&stored.id) {
+            // 同一帧文本未变时沿用首次渲染的高亮，避免勾选变化回溯历史
+            Some((saved_text, spans)) if *saved_text == text => spans.clone(),
+            _ => {
+                let spans = cache.highlight.find_spans_prepared(&text, lower);
+                if stored.direction != Direction::System {
+                    if frozen.len() >= 8000 {
+                        let cutoff = stored.id.saturating_sub(8000);
+                        frozen.retain(|&id, _| id >= cutoff);
+                        if frozen.len() >= 8000 {
+                            frozen.clear();
+                        }
+                    }
+                    frozen.insert(stored.id, (text.clone(), spans.clone()));
+                }
+                spans
+            }
+        }
+    };
     LogFrame {
         id: stored.id,
         direction: stored.direction,
@@ -2015,7 +2046,8 @@ fn update_config_inner(inner: &Arc<EngineInner>, patch: ConfigPatch) -> Result<A
     let cache = if render_inputs_equal(&old_cfg, &new_cfg) {
         inner.render.read().unwrap().clone()
     } else {
-        Arc::new(RenderCache::build(&new_cfg))
+        let old_cache = inner.render.read().unwrap();
+        Arc::new(old_cache.rebuild(&new_cfg))
     };
     *inner.render.write().unwrap() = cache;
     emit(
@@ -2209,6 +2241,43 @@ mod tests {
         let visible = render_stored_frame(&visible_stored, &cache2, false);
         assert!(!visible.filtered_out);
         assert!(analyzed_for_log(&visible, Direction::Rx, true));
+    }
+
+    #[test]
+    fn highlight_toggle_only_affects_new_frames() {
+        let mut cfg = AppConfig::default();
+        cfg.highlights = vec![HighlightRule {
+            id: "err".into(),
+            keyword: "ERROR".into(),
+            color: "#ff0000".into(),
+            enabled: true,
+            ..Default::default()
+        }];
+        let cache = RenderCache::build(&cfg);
+
+        let old_stored = rx_stored(b"ERROR first");
+        let old_frame = render_stored_frame(&old_stored, &cache, false);
+        assert!(!old_frame.highlights.is_empty(), "首次命中的帧应高亮");
+
+        // 取消勾选：重建匹配器沿用冻结记录，历史帧高亮不变，新帧不再命中
+        cfg.highlights[0].enabled = false;
+        let cache_off = cache.rebuild(&cfg);
+        let hist = render_stored_frame(&old_stored, &cache_off, false);
+        assert_eq!(hist.highlights, old_frame.highlights, "历史帧高亮不应消失");
+        let new_stored = rx_stored(b"ERROR second");
+        let new_off = render_stored_frame(&new_stored, &cache_off, false);
+        assert!(new_off.highlights.is_empty(), "取消勾选后的新帧不应命中");
+
+        // 再次勾选：历史帧仍保持原样，新帧才重新命中
+        cfg.highlights[0].enabled = true;
+        let cache_on = cache_off.rebuild(&cfg);
+        let hist2 = render_stored_frame(&old_stored, &cache_on, false);
+        assert_eq!(
+            hist2.highlights, old_frame.highlights,
+            "历史帧不应重复或改变"
+        );
+        let new_on = render_stored_frame(&new_stored, &cache_on, false);
+        assert!(!new_on.highlights.is_empty(), "重新勾选后的新帧应命中");
     }
 
     #[test]

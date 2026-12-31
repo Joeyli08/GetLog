@@ -462,7 +462,6 @@ const MAX_FRAMES: usize = 2000;
 /// 只有会影响当前会话帧渲染的配置变化才需要重渲染历史帧
 fn render_relevant_changed(a: &AppConfig, b: &AppConfig) -> bool {
     a.filter != b.filter
-        || a.highlights != b.highlights
         || a.display.mode != b.display.mode
         || a.display.encoding != b.display.encoding
         || a.display.timestamp_format != b.display.timestamp_format

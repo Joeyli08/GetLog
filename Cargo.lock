@@ -1405,7 +1405,7 @@ dependencies = [
 
 [[package]]
 name = "getlog"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "clap",
  "getlog-core",
@@ -1421,7 +1421,7 @@ dependencies = [
 
 [[package]]
 name = "getlog-core"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "getlog-gui"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "chrono",
  "eframe",
@@ -1450,7 +1450,7 @@ dependencies = [
 
 [[package]]
 name = "getlog-server"
-version = "2.1.0"
+version = "2.1.1"
 dependencies = [
  "axum",
  "getlog-core",
