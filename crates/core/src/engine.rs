@@ -815,6 +815,88 @@ fn analyzed_for_log(frame: &LogFrame, direction: Direction, show_echo: bool) -> 
     visible && !frame.highlights.is_empty()
 }
 
+/// 把一帧写入自动日志与录制文件。
+///
+/// 与是否在界面上显示无关：只要设置里开启了「日志包含发送内容」，任何路径
+/// （手动发送、固定指令、自动发送、定时发送）的接收与发送内容都会落盘；
+/// 接收帧始终写入。日志内容基于原始字节与日志编码渲染，不受清屏或显示模式影响。
+fn persist_frame(
+    inner: &EngineInner,
+    frame: &LogFrame,
+    cache: &RenderCache,
+    direction: Direction,
+    now: DateTime<Local>,
+) {
+    let (include_tx, log_format) = (cache.log_include_tx, cache.log_format);
+    if !(direction == Direction::Rx || include_tx) {
+        return;
+    }
+    // Hex 显示 + 文本日志时才需要额外解码一次；其余组合直接复用已渲染字段
+    let log_owned;
+    let log_frame: &LogFrame =
+        if log_format == LogFormat::Text && cache.display.mode == crate::models::DisplayMode::Hex {
+            log_owned = LogFrame {
+                id: frame.id,
+                direction: frame.direction,
+                timestamp: frame.timestamp,
+                delta_ms: frame.delta_ms,
+                timestamp_text: String::new(),
+                raw: frame.raw.clone(),
+                text: decode_bytes(frame.raw.as_slice(), cache.display.encoding),
+                hex: String::new(),
+                filtered_out: frame.filtered_out,
+                highlights: Vec::new(),
+            };
+            &log_owned
+        } else {
+            frame
+        };
+    // 与界面「日志分析」一致：命中高亮规则、未被显示过滤器隐藏且会显示在当前会话中的帧
+    let analyzed = analyzed_for_log(frame, direction, cache.display.show_echo);
+    let mut log_err = None;
+    let mut log_disabled = false;
+    {
+        let mut guard = inner.log.lock().unwrap();
+        if let Some(writer) = guard.as_mut() {
+            if let Err(e) = writer.write_frame_analyzed(log_frame, now, analyzed) {
+                // 写失败后停止该写入器，只提示一次，避免磁盘满时每帧刷屏广播错误
+                *guard = None;
+                log_disabled = true;
+                log_err = Some(format!("写入日志失败，已停止自动日志: {}", e));
+            }
+        }
+    }
+    if let Some(message) = log_err {
+        emit(inner, EngineEvent::Error { message });
+    }
+    if log_disabled {
+        let status = {
+            let cfg = inner.config.read().unwrap();
+            empty_status(&cfg.log)
+        };
+        emit(inner, EngineEvent::LogChanged { status });
+    }
+
+    let mut rec_err = None;
+    let mut rec_failed = false;
+    {
+        let mut guard = inner.record.lock().unwrap();
+        if let Some(writer) = guard.as_mut() {
+            if let Err(e) = writer.write_frame(log_frame, now) {
+                *guard = None;
+                rec_failed = true;
+                rec_err = Some(format!("写入录制文件失败，已停止录制: {}", e));
+            }
+        }
+    }
+    if let Some(message) = rec_err {
+        emit(inner, EngineEvent::Error { message });
+    }
+    if rec_failed {
+        emit(inner, EngineEvent::RecordChanged { status: None });
+    }
+}
+
 /// 插入一行系统提示（对应设计稿「系统」徽标），同时进入历史与 WS 推送
 fn post_system(inner: &EngineInner, level: &str, message: impl Into<String>) {
     let message = message.into();
@@ -916,74 +998,7 @@ fn ingest_frame(
     let frame = Arc::new(render_stored_frame(&stored, &cache, need_hex));
 
     // 日志始终基于原始字节与显示编码渲染，与显示模式（Text/Hex）无关
-    let (include_tx, log_format) = (cache.log_include_tx, cache.log_format);
-    if direction == Direction::Rx || include_tx {
-        // Hex 显示 + 文本日志时才需要额外解码一次；其余组合直接复用已渲染字段
-        let log_owned;
-        let log_frame: &LogFrame = if log_format == LogFormat::Text
-            && cache.display.mode == crate::models::DisplayMode::Hex
-        {
-            log_owned = LogFrame {
-                id: frame.id,
-                direction: frame.direction,
-                timestamp: frame.timestamp,
-                delta_ms: frame.delta_ms,
-                timestamp_text: String::new(),
-                raw: frame.raw.clone(),
-                text: decode_bytes(frame.raw.as_slice(), cache.display.encoding),
-                hex: String::new(),
-                filtered_out: frame.filtered_out,
-                highlights: Vec::new(),
-            };
-            &log_owned
-        } else {
-            frame.as_ref()
-        };
-        // 与界面「日志分析」一致：命中高亮规则、未被显示过滤器隐藏且会显示在当前会话中的帧
-        let analyzed = analyzed_for_log(&frame, direction, cache.display.show_echo);
-        let mut log_err = None;
-        let mut log_disabled = false;
-        {
-            let mut guard = inner.log.lock().unwrap();
-            if let Some(writer) = guard.as_mut() {
-                if let Err(e) = writer.write_frame_analyzed(log_frame, now, analyzed) {
-                    // 写失败后停止该写入器，只提示一次，避免磁盘满时每帧刷屏广播错误
-                    *guard = None;
-                    log_disabled = true;
-                    log_err = Some(format!("写入日志失败，已停止自动日志: {}", e));
-                }
-            }
-        }
-        if let Some(message) = log_err {
-            emit(inner, EngineEvent::Error { message });
-        }
-        if log_disabled {
-            let status = {
-                let cfg = inner.config.read().unwrap();
-                empty_status(&cfg.log)
-            };
-            emit(inner, EngineEvent::LogChanged { status });
-        }
-
-        let mut rec_err = None;
-        let mut rec_failed = false;
-        {
-            let mut guard = inner.record.lock().unwrap();
-            if let Some(writer) = guard.as_mut() {
-                if let Err(e) = writer.write_frame(log_frame, now) {
-                    *guard = None;
-                    rec_failed = true;
-                    rec_err = Some(format!("写入录制文件失败，已停止录制: {}", e));
-                }
-            }
-        }
-        if let Some(message) = rec_err {
-            emit(inner, EngineEvent::Error { message });
-        }
-        if rec_failed {
-            emit(inner, EngineEvent::RecordChanged { status: None });
-        }
-    }
+    persist_frame(inner, frame.as_ref(), &cache, direction, now);
 
     let visible = !frame.filtered_out
         && direction != Direction::System
@@ -1463,7 +1478,10 @@ fn send_inner_opts(
             raw: Arc::new(bytes),
             system_text: None,
         };
-        Ok(render_stored_frame(&stored, &cache, true))
+        let frame = render_stored_frame(&stored, &cache, true);
+        // 不回显的发送（自动发送 / 定时发送）同样写入日志与录制文件
+        persist_frame(inner, &frame, &cache, Direction::Tx, started_at);
+        Ok(frame)
     }
 }
 
