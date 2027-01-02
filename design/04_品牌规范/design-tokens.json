@@ -1,0 +1,44 @@
+{
+  "color": {
+    "brand-blue": "#1F74FC",
+    "brand-sky": "#17AEDE",
+    "brand-mint": "#16DCC1",
+    "surface-light": "#FFFFFF",
+    "surface-tint": "#F4F8FF",
+    "surface-dark": "#0B1220",
+    "ink-primary": "#0F172A",
+    "ink-secondary": "#5B708F"
+  },
+  "gradient": {
+    "gl-monogram": "linear-gradient(22deg, #1F74FC 0%, #17AEDE 52%, #16DCC1 100%)",
+    "usage": "仅用于 G/L 字标填充，禁止用作图标容器背景",
+    "svg-gradient": {
+      "x1": "177",
+      "y1": "378",
+      "x2": "903",
+      "y2": "669",
+      "stops": [
+        [
+          "0%",
+          "#1F74FC"
+        ],
+        [
+          "52%",
+          "#17AEDE"
+        ],
+        [
+          "100%",
+          "#16DCC1"
+        ]
+      ]
+    }
+  },
+  "container": {
+    "light-system": "#FFFFFF",
+    "dark-system": "#0B1220",
+    "corner-radius": 224,
+    "canvas": 1024,
+    "letter-width": 800,
+    "letter-height": 440
+  }
+}

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="GL 线性标志 · 描边版">
+  <title>GL 线性标志 · 描边版</title>
+  <desc>以等宽笔画重构 G 与 L 的骨架，用于细线风格界面、烫印与雕刻。</desc>
+  <defs>
+    <linearGradient id="gl-gradient" gradientUnits="userSpaceOnUse" x1="177" y1="378" x2="903" y2="669">
+      <stop offset="0" stop-color="#1F74FC"/>
+      <stop offset="0.52" stop-color="#17AEDE"/>
+      <stop offset="1" stop-color="#16DCC1"/>
+    </linearGradient>
+  </defs>
+  <g id="gl-outline" fill="none" stroke="url(#gl-gradient)" stroke-width="44"
+     stroke-linecap="round" stroke-linejoin="round">
+    <!-- G：开放圆环 + 内横杠 -->
+    <path id="gl-letter-g-outline"
+          d="M 374 354 C 258 332 168 408 168 512 C 168 622 240 676 330 676
+             C 418 676 495 612 495 515 L 344 515"/>
+    <!-- L：竖直与水平折笔 -->
+    <path id="gl-letter-l-outline" d="M 650 330 L 650 671 L 872 671"/>
+  </g>
+</svg>

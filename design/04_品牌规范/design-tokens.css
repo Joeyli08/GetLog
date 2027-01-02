@@ -1,0 +1,13 @@
+/* GL 品牌设计变量 · 渐变仅用于字标，容器只用白/深墨 */
+:root {
+  --gl-blue: #1F74FC;
+  --gl-sky: #17AEDE;
+  --gl-mint: #16DCC1;
+  --gl-monogram-gradient: linear-gradient(22deg, #1F74FC 0%, #17AEDE 52%, #16DCC1 100%);
+  --gl-container-light: #FFFFFF;
+  --gl-container-dark: #0B1220;
+  --gl-surface-tint: #F4F8FF;
+  --gl-text: #0F172A;
+  --gl-text-muted: #5B708F;
+  --gl-radius: 22%;
+}
